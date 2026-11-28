@@ -189,7 +189,7 @@ test('用户可见文本一律不预转义：含 & < > 的真实内容原样进 
   assert.strictEqual(stub(permChip('未在表中的权限')).props.title, '未在表中的权限');
 });
 
-test('todoView 按状态给圆点上 done/doing，状态缺失时类名保持带尾空格', () => {
+test('todoView 按状态给圆点上 done/doing，状态缺失时类名不带修饰', () => {
   const node = todoView([
     { status: 'done', content: '已完成' },
     { status: 'doing', content: '进行中' },
@@ -200,7 +200,7 @@ test('todoView 按状态给圆点上 done/doing，状态缺失时类名保持带
   assert.strictEqual(items.length, 3);
   assert.deepEqual(kids(items[0]).map(clsOf), ['todo-dot done', '']);
   assert.deepEqual(kids(items[1]).map(clsOf), ['todo-dot doing', '']);
-  assert.deepEqual(kids(items[2]).map(clsOf), ['todo-dot ', '']);
+  assert.deepEqual(kids(items[2]).map(clsOf), ['todo-dot', '']);
   assert.deepEqual(allText(node), ['已完成', '进行中', '待开始']);
 });
 
@@ -215,7 +215,7 @@ test('todoView 必须认得生产者的状态词（completed / in_progress）', 
   const items = kids(node);
   assert.deepEqual(kids(items[0]).map(clsOf), ['todo-dot done', '']);
   assert.deepEqual(kids(items[1]).map(clsOf), ['todo-dot doing', '']);
-  assert.deepEqual(kids(items[2]).map(clsOf), ['todo-dot ', '']);
+  assert.deepEqual(kids(items[2]).map(clsOf), ['todo-dot', '']);
 });
 
 test('diffView 逐行染 add/del/ctx 且保留原始行首符号', () => {

@@ -28,15 +28,6 @@ export function isTodoDoing(status: string | undefined): boolean {
 }
 
 /**
- * 是否待处理（新词表 pending；旧词表无此态，缺省归此类）。
- * @param status 事件里的原始状态串
- * @returns 待处理为 true
- */
-export function isTodoPending(status: string | undefined): boolean {
-  return !isTodoDone(status) && !isTodoDoing(status);
-}
-
-/**
  * 把事件里的原始状态串归一成渲染口径（未知/缺省 → pending）。
  * @param status 事件里的原始状态串
  * @returns 归一后的状态

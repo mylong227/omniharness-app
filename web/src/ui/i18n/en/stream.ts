@@ -31,7 +31,7 @@ export const EN_STREAM: Record<string, string> = {
   '展开全文 ▾': 'Expand full text ▾',
 
   // models/SystemNote.ts + ContextBriefingCard.tsx（上下文注记卡：压缩游标 / 工作流记忆 / 长注记）
-  '上下文压缩✔': 'Context compacted ✓',
+  '上下文压缩✓': 'Context compacted ✓',
   '压缩详情': 'Compaction details',
   '工作流记忆参考': 'Workflow memory hint',
   '系统注记': 'System note',

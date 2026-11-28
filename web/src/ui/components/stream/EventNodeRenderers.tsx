@@ -10,22 +10,24 @@ import { badge, jsonView, questionView, timeOf, todoBrief, todoView } from '../.
 import { EventFields } from '../../models/EventFields.ts';
 
 /**
- * 事件载荷 pretty-print 的按 id 缓存：折叠体（audit / unknown）的 JSON.stringify 在
+ * 事件载荷 pretty-print 的按对象身份缓存：折叠体（audit / unknown）的 JSON.stringify 在
  * <details> 折叠态也照常执行，事件流每个 SSE 增量都会重跑视口内全部折叠体（一轮几十条）
- * ——2026-11-28 评审发现的真实每帧开销。载荷不可变（事件不可变语义），按 id 缓存一次。
+ * ——2026-11-28 评审发现的真实每帧开销。载荷不可变（事件不可变语义），按事件对象缓存一次。
+ * 键用对象身份而非 id：id 只在会话内唯一，跨会话/测试夹具会撞键串味（2026-11-28 真机自纠
+ * ——auditFold 判据的 'a1' 夹具命中部同测试的前一事件缓存）。WeakMap 随事件回收，无上限。
  */
-const PAYLOAD_JSON_CACHE = new Map<string, string>();
+const PAYLOAD_JSON_CACHE = new WeakMap<object, string>();
 
 /**
- * 取事件载荷的 pretty-print（按事件 id 缓存；上限 600 条，超限即不再缓存直算）。
+ * 取事件载荷的 pretty-print（按事件对象身份缓存一次）。
  * @param ev 事件
  * @returns pretty-print JSON 文本
  */
 function payloadJsonOf(ev: ThreadEvent): string {
-  const cached = PAYLOAD_JSON_CACHE.get(ev.id);
+  const cached = PAYLOAD_JSON_CACHE.get(ev);
   if (cached !== undefined) return cached;
   const json = JSON.stringify(ev.payload ?? {}, null, 2);
-  if (PAYLOAD_JSON_CACHE.size < 600) PAYLOAD_JSON_CACHE.set(ev.id, json);
+  PAYLOAD_JSON_CACHE.set(ev, json);
   return json;
 }
 import { icon } from '../../kit/Icon.tsx';
