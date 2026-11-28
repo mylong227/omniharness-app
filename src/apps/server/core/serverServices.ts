@@ -32,6 +32,8 @@ import { QuotaStore } from '../services/quotaStore.ts';
 import { SessionModeStore } from '../services/session/sessionModeStore.ts';
 import { TurnDirectiveComposer } from '../services/turnDirectiveComposer.ts';
 import { WorkspaceSearchService } from '../services/workspaceSearchService.ts';
+import { NativeResearchFs } from '../services/nativeResearchFs.ts';
+import { WorkspaceContentSearch } from '../services/workspaceContentSearch.ts';
 import { SessionTraceService } from '../services/session/sessionTraceService.ts';
 import { RepoPathGuard } from '../services/repoPathGuard.ts';
 import { DiffReview } from '../services/diffReview.ts';
@@ -120,6 +122,10 @@ export class ServerServices {
   readonly search: WorkspaceSearchService;
   /** 会话内容搜索（search.all 的「对话内容」组后端）。 */
   readonly contentSearch: SessionContentSearch;
+  /** 工作区内容搜索（search.all 的「工作区内容」组后端，R36）。 */
+  readonly workspaceContentSearch: WorkspaceContentSearch;
+  /** 原生调研 fs 客户端（R36 文件调研底座；原生件不可用时 undefined = 各服务回退纯 JS）。 */
+  readonly nativeResearchFs: NativeResearchFs | undefined;
 
   // ── 只读可观测（原 Observability 层） ─────────────────────────────────────────
   /** 只读 trace 自省服务：把会话事件流投影为冻结条目（`trace.read` RPC 的后端）。 */
@@ -184,7 +190,12 @@ export class ServerServices {
     // 工作区根以 getter 注入各协作者：支持运行时 workspace.switch 后仍取到最新根。
     const workspaceRoot = (): string => this.configStore.workspace();
     this.fsExplorer = new FsExplorer();
-    this.workspaceTree = new WorkspaceTree({ workspaceRoot });
+    // R36 文件调研底座：原生客户端进程级一次装配（不可用即 undefined，各服务回退纯 JS）。
+    this.nativeResearchFs = NativeResearchFs.tryCreate();
+    this.workspaceTree = new WorkspaceTree({
+      workspaceRoot,
+      ...(this.nativeResearchFs !== undefined ? { native: this.nativeResearchFs } : {}),
+    });
     this.modelCatalog = new ModelCatalogService({
       fileConfig: () => this.configStore.fileConfig(),
       adapterOverride: () => this.configStore.adapterOverride(),
@@ -299,10 +310,16 @@ export class ServerServices {
       sessions: () => this.sessionList(),
       eventsOf: (sessionId) => this.runtime.agent().eventsOf(sessionId),
     });
+    this.workspaceContentSearch = new WorkspaceContentSearch({
+      workspaceRoot,
+      ...(this.nativeResearchFs !== undefined ? { native: this.nativeResearchFs } : {}),
+    });
     this.search = new WorkspaceSearchService({
       workspaceRoot,
       chats: () => this.sessionList(),
       content: (query, limit) => this.contentSearch.searchOf(query, limit),
+      contentsScan: (query, limit) => this.workspaceContentSearch.search(query, limit),
+      ...(this.nativeResearchFs !== undefined ? { native: this.nativeResearchFs } : {}),
     });
     // ── 原 AppServerObservabilityHandlers ──
     this.trace = new SessionTraceService({

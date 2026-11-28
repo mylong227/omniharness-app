@@ -10,8 +10,8 @@ import { t } from '../i18n/i18n.ts';
 
 /** 一组搜索结果。 */
 export interface SearchGroup {
-  /** 组类型（决定点击后的去向：会话跳转 / 文件预览）。 */
-  readonly kind: 'chat' | 'chat-text' | 'file';
+  /** 组类型（决定点击后的去向：会话跳转 / 文件预览；content = 工作区内容命中，点击打开所属文件）。 */
+  readonly kind: 'chat' | 'chat-text' | 'file' | 'content';
   /** 组标题。 */
   readonly title: string;
   /** 组内命中（已确定性排序）。 */
@@ -61,6 +61,7 @@ export class SearchHitGrouper {
    * @param files 文件命中
    * @param chats 会话命中
    * @param query 查询词
+   * @param contents 工作区内容命中（R36；旧服务端缺省空数组）
    * @returns 分组列表（可能为空数组）
    */
   public static group(
@@ -68,6 +69,7 @@ export class SearchHitGrouper {
     chats: readonly SearchHit[],
     messages: readonly SearchHit[],
     query: string,
+    contents: readonly SearchHit[] = [],
   ): SearchGroup[] {
     const out: SearchGroup[] = [];
     const chatsSorted = SearchHitGrouper.sort(chats, query).slice(0, SearchHitGrouper.LIMIT);
@@ -77,6 +79,8 @@ export class SearchHitGrouper {
       .sort((a, b) => (b.matchCount ?? 0) - (a.matchCount ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       .slice(0, SearchHitGrouper.LIMIT);
     const filesSorted = SearchHitGrouper.sort(files, query).slice(0, SearchHitGrouper.LIMIT);
+    // 工作区内容组保持服务端遍历序（walker 字典序天然确定，命中行数多的文件靠前由服务端排序）。
+    const contentsSorted = contents.slice(0, SearchHitGrouper.LIMIT);
     if (chatsSorted.length > 0)
       out.push({ kind: 'chat', title: t('会话'), items: chatsSorted });
     // 对话内容组：会话标题命中之后、文件之前——「我要找的那段话」通常就是它。
@@ -84,6 +88,8 @@ export class SearchHitGrouper {
       out.push({ kind: 'chat-text', title: t('对话内容'), items: messagesSorted });
     if (filesSorted.length > 0)
       out.push({ kind: 'file', title: t('工作区文件'), items: filesSorted });
+    if (contentsSorted.length > 0)
+      out.push({ kind: 'content', title: t('工作区内容'), items: contentsSorted });
     return out;
   }
 

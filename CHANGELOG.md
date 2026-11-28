@@ -6,6 +6,22 @@
 ## [Unreleased]
 
 ### Added（新增）
+- **文件调研底座接入（R36，内核 0.1.0-alpha.55 vendored）**：项目调研的文件能力下沉 Rust——
+  · 文件树（UI 左栏）与工作区路径搜索（「+ → 文件和聊天」）原生优先：`WorkspaceTree` /
+    `WorkspaceSearchService` 经 `NativeResearchFs` 调内核 `fs.scan_tree` / `fs.search_paths`
+    （scan_tree 顶层并行、search_paths 层内并行预读），原生不可用时回退原 JS 实现
+    （行为零变更）；双路径逐字节对等由 `tests/fsResearchParity.test.ts` 钉住。
+  · **工作区内容搜索**：`WorkspaceContentSearch`（有界全文子串检索——单文件/命中/字节三重
+    上限、跳过二进制与超大文件、截断显式回报）；`search.all` 响应新增 `contents` 组，
+    UI「文件和聊天」新增「工作区内容」分组（`SearchHit.kind` 扩 `'content'`，片段高亮与
+    「N 处」计数复用对话内容组样式；点击打开所属文件）。
+  · 内容搜索文件清单走 `fs.walk_files` 原生遍历优先，回退 `WorkspaceFileLister`
+    （kernel `WorkspaceFileWalker` 语义的 app 侧镜像，兼作 parity JS 参考）。
+  · 实测（17000 节点仓树 depth=10，5 轮中位数）：文件树 **2.7×**（JS 572ms → 原生
+    210ms）、路径搜索 **7.2×**（JS 239ms → 33ms）；差分基座 ×9 全绿（含真实仓树
+    depth=8 双路径一致与混合大小写排序锚）。
+
+### Added（新增）
 - **文档门禁 + 发布打包手动门**（2026-11-22，审计收口）：
   · 新增 `scripts/checkDocs.ts`（`npm run docs:check`），接入 `verify` 与 CI：README/CONTRIBUTING/docs
     的仓库内相对链接必须存在（仓库外兄弟仓引用按外链跳过）；域数 / 域模块数 / RPC 方法数必须与

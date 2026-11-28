@@ -24,6 +24,8 @@ interface SearchMirror {
   readonly hitIndex: number;
   /** 内容命中是否触达扫描上限。 */
   readonly messagesTruncated: boolean;
+  /** 工作区内容命中是否触达上限（R36）。 */
+  readonly contentsTruncated: boolean;
   /** 更新关键字：同时更新渲染镜像与状态机。 */
   readonly setQuery: (value: string) => void;
 }
@@ -43,6 +45,7 @@ function useSearchMirror(api: ApiClient, scheduleSearch?: ScheduleFn): SearchMir
   const [searching, setSearching] = React.useState<boolean>(false);
   const [hitIndex, setHitIndex] = React.useState<number>(-1);
   const [messagesTruncated, setMessagesTruncated] = React.useState<boolean>(false);
+  const [contentsTruncated, setContentsTruncated] = React.useState<boolean>(false);
   const searchRef = React.useRef<SessionSearch | null>(null);
   if (searchRef.current === null) {
     searchRef.current = new SessionSearch({
@@ -54,6 +57,7 @@ function useSearchMirror(api: ApiClient, scheduleSearch?: ScheduleFn): SearchMir
         setSearching(s.isLoading());
         setHitIndex(s.selectedIndex());
         setMessagesTruncated(s.isMessagesTruncated());
+        setContentsTruncated(s.isContentsTruncated());
       },
       ...(scheduleSearch !== undefined ? { schedule: scheduleSearch } : {}),
     });
@@ -65,7 +69,7 @@ function useSearchMirror(api: ApiClient, scheduleSearch?: ScheduleFn): SearchMir
     setQueryState(value);
     machine.setQuery(value);
   };
-  return { machine, query, groups, searching, hitIndex, messagesTruncated, setQuery };
+  return { machine, query, groups, searching, hitIndex, messagesTruncated, contentsTruncated, setQuery };
 }
 
 /** useSessionSearch 的依赖。 */
@@ -92,6 +96,8 @@ export interface SessionSearchApi {
   readonly searching: boolean;
   /** 内容命中是否触达扫描上限。 */
   readonly messagesTruncated: boolean;
+  /** 工作区内容命中是否触达上限（R36）。 */
+  readonly contentsTruncated: boolean;
   /** 选中序号（combobox 的 aria-activedescendant 用它）。 */
   readonly hitIndex: number;
   /** 搜索框是否唤出（截图式侧栏不常驻）。 */
@@ -173,6 +179,7 @@ export function useSessionSearch(deps: SessionSearchDeps): SessionSearchApi {
     searching: mirror.searching,
     hitIndex: mirror.hitIndex,
     messagesTruncated: mirror.messagesTruncated,
+    contentsTruncated: mirror.contentsTruncated,
     open,
     listOpen: mirror.query.trim() !== '',
     inputRef,

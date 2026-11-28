@@ -297,6 +297,9 @@ export const EN_TABS_TOOLS_VAULT: Record<string, string> = {
   '{n} 处': '{n} hits',
   '会话、内容与文件搜索结果': 'Session, content and file search results',
   '结果已截断（按最近会话优先扫描）': 'Results truncated (scanned newest sessions first)',
+  // 工作区内容搜索组（R36 文件调研底座）
+  '工作区内容': 'Workspace content',
+  '内容命中已截断（触达文件或命中上限）': 'Content hits truncated (file or hit limit reached)',
 
   // —— 记忆时间图（2026-11-20 Memory Atlas v1，memory.facts 只读快照）——
   记忆时间图: 'Memory Atlas',

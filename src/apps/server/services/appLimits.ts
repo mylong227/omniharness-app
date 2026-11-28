@@ -27,6 +27,12 @@ export const SSE_HISTORY_MAX_BYTES = envLimit('OMNI_SSE_HISTORY_MAX_BYTES', 8 * 
 export const PREVIEW_SOURCE_MAX_BYTES = envLimit('OMNI_PREVIEW_SOURCE_MAX_BYTES', 64 * 1024 * 1024);
 /** 工作区搜索访问条目上限（出厂 6000）。 */
 export const SEARCH_MAX_VISITED = envLimit('OMNI_SEARCH_MAX_VISITED', 6000);
+/** 工作区内容搜索命中上限（出厂 20；R36 内容搜索组）。 */
+export const SEARCH_CONTENT_MAX_HITS = envLimit('OMNI_SEARCH_CONTENT_MAX_HITS', 20);
+/** 工作区内容搜索单文件读取上限（出厂 2MB，超限跳过——与内核 grep 同值）。 */
+export const SEARCH_CONTENT_MAX_FILE_BYTES = envLimit('OMNI_SEARCH_CONTENT_MAX_FILE_BYTES', 2 * 1024 * 1024);
+/** 工作区内容搜索单文件命中上限（出厂 5，避免单文件刷屏）。 */
+export const SEARCH_CONTENT_MAX_MATCHES_PER_FILE = envLimit('OMNI_SEARCH_CONTENT_MAX_MATCHES_PER_FILE', 5);
 /** 审计源单文件上限（出厂 64MB）。 */
 export const AUDIT_SOURCE_MAX_BYTES = envLimit('OMNI_AUDIT_SOURCE_MAX_BYTES', 64 * 1024 * 1024);
 /** 审计目录展开文件数上限（出厂 2000）。 */

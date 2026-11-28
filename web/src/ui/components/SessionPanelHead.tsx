@@ -99,6 +99,7 @@ export function SessionPanelHead(props: SessionPanelHeadProps): ReactElement {
         query={search.query}
         loading={search.searching}
         messagesTruncated={search.messagesTruncated}
+        contentsTruncated={search.contentsTruncated}
         onPick={search.openHit}
       />
     </>

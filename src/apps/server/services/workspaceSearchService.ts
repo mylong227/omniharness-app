@@ -2,18 +2,19 @@ import { RuntimeConfig } from '../../config/RuntimeConfig.ts';
 import { readdirSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { SEARCH_MAX_VISITED } from './appLimits.ts';
+import type { NativeResearchFs } from './nativeResearchFs.ts';
 
-/** 搜索命中条目（文件 / 聊天标题 / 对话内容）。 */
+/** 搜索命中条目（文件 / 聊天标题 / 对话内容 / 工作区内容）。 */
 export interface SearchHit {
-  /** 条目类型：chat-text = 会话事件内容命中（2026-11-14 会话全文搜索）。 */
-  readonly kind: 'file' | 'chat' | 'chat-text';
+  /** 条目类型：chat-text = 会话事件内容命中（2026-11-14 会话全文搜索）；content = 工作区文件内容命中（R36）。 */
+  readonly kind: 'file' | 'chat' | 'chat-text' | 'content';
   /** 文件为工作区相对路径；聊天 / chat-text 为会话 id。 */
   readonly id: string;
   /** 展示名（文件取基名，聊天 / chat-text 取会话标签）。 */
   readonly label: string;
-  /** 补充信息（文件的目录前缀 / 聊天的更新时间 / chat-text 的命中片段），UI 以次要样式显示。 */
+  /** 补充信息（文件的目录前缀 / 聊天的更新时间 / chat-text、content 的命中片段），UI 以次要样式显示。 */
   readonly hint: string;
-  /** chat-text：命中行数（其余类型无此字段）。 */
+  /** chat-text、content：命中行数（其余类型无此字段）。 */
   readonly matchCount?: number;
 }
 
@@ -40,7 +41,14 @@ export interface WorkspaceSearchDeps {
       readonly snippet: string;
     }[];
     readonly truncated: boolean;
-  }>
+  }>;
+  /** 工作区内容搜索（WorkspaceContentSearch.search 的转发，R36；缺省时 contents 组为空）。 */
+  readonly contentsScan?: (query: string, limit: number) => Promise<{
+    readonly hits: readonly SearchHit[];
+    readonly truncated: boolean;
+  }>;
+  /** 原生调研 fs 客户端（R36；缺省 undefined = 纯 JS 路径）。 */
+  readonly native?: NativeResearchFs;
 }
 
 /** 搜索上限（防御性：避免一次性把上万条路径推给 UI）。 */
@@ -98,10 +106,19 @@ export class WorkspaceSearchService {
     chats: SearchHit[];
     messages: SearchHit[];
     messagesTruncated: boolean;
+    contents: SearchHit[];
+    contentsTruncated: boolean;
   }> {
     const needle = query.trim().toLowerCase();
     if (needle === '') {
-      return { files: [], chats: [], messages: [], messagesTruncated: false };
+      return {
+        files: [],
+        chats: [],
+        messages: [],
+        messagesTruncated: false,
+        contents: [],
+        contentsTruncated: false,
+      };
     }
     const capped = Math.max(1, Math.min(limit, MAX_HITS));
     const raw = await this.deps.content(needle, capped);
@@ -112,22 +129,35 @@ export class WorkspaceSearchService {
       hint: m.snippet,
       matchCount: m.matchCount,
     }));
+    // R36 内容搜索组：文件内容全文命中（原生遍历优先），缺省协作者时为空组。
+    const contentsScan = await this.deps.contentsScan?.(needle, capped);
     return {
       files: this.searchFiles(needle, capped),
       chats: await this.searchChats(needle, capped),
       messages,
       messagesTruncated: raw.truncated,
+      contents: contentsScan !== undefined ? [...contentsScan.hits] : [],
+      contentsTruncated: contentsScan?.truncated ?? false,
     };
   }
 
   /**
    * 搜文件：BFS 遍历工作区，命中相对路径包含查询词的文件。
+   * R36：原生路径优先（`fs.search_paths`，语义与 JS 逐字节对等），不可用时回退本方法 BFS。
    * @param needle 已小写化的查询词
    * @param limit 返回命中上限
    * @returns 命中排序后的文件条目（基名命中优先、路径短优先，最多 limit 条）
    */
   private searchFiles(needle: string, limit: number): SearchHit[] {
     const root = this.deps.workspaceRoot();
+    const native = this.deps.native?.searchPaths(root, needle, {
+      limit,
+      maxDepth: MAX_DEPTH,
+      maxVisited: MAX_VISITED,
+    });
+    if (native !== undefined) {
+      return native.map((hit) => ({ kind: 'file' as const, id: hit.id, label: hit.label, hint: hit.hint }));
+    }
     const hits: SearchHit[] = [];
     let visited = 0;
     const queue: { readonly dir: string; readonly depth: number }[] = [{ dir: root, depth: 0 }];

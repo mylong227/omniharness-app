@@ -20,6 +20,8 @@ export interface SearchResultsProps {
   loading: boolean;
   /** 内容命中是否触达扫描上限（渲染「结果已截断」标注）。 */
   messagesTruncated: boolean;
+  /** 工作区内容命中是否触达上限（渲染「命中已截断」标注，R36）。 */
+  contentsTruncated: boolean;
   /** 选中某条命中（点击 / Enter 共用）。 */
   onPick: (hit: SearchHit) => void;
 }
@@ -51,7 +53,7 @@ function highlight(text: string, query: string): ReactNode[] {
  * @returns 结果节点；无关键字时为 null
  */
 export function SearchResults(props: SearchResultsProps): ReactElement | null {
-  const { groups, selectedIndex, query, loading, messagesTruncated, onPick } = props;
+  const { groups, selectedIndex, query, loading, messagesTruncated, contentsTruncated, onPick } = props;
   if (query.trim() === '') return null;
   const flat = SearchHitGrouper.flat(groups);
   const total = flat.length;
@@ -79,6 +81,9 @@ export function SearchResults(props: SearchResultsProps): ReactElement | null {
               {g.kind === 'chat-text' && messagesTruncated === true ? (
                 <span className="sr-truncated">{t('结果已截断（按最近会话优先扫描）')}</span>
               ) : null}
+              {g.kind === 'content' && contentsTruncated === true ? (
+                <span className="sr-truncated">{t('内容命中已截断（触达文件或命中上限）')}</span>
+              ) : null}
             </div>
             {g.items.map((hit) => {
               const i = flat.findIndex((h) => h.kind === hit.kind && h.id === hit.id);
@@ -97,7 +102,7 @@ export function SearchResults(props: SearchResultsProps): ReactElement | null {
                   }}
                 >
                   <span className="sr-label">{highlight(hit.label, query)}</span>
-                  {hit.kind === 'chat-text' ? (
+                  {hit.kind === 'chat-text' || hit.kind === 'content' ? (
                     <span className="sr-hint">
                       {highlight(hit.hint, query)}
                       {hit.matchCount !== undefined && hit.matchCount > 1 ? (

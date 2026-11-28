@@ -673,13 +673,13 @@ export interface AgentCatalogEntry {
   directive?: string;
 }
 
-/** 检索命中（文件 / 聊天标题 / 对话内容）。 */
+/** 检索命中（文件 / 聊天标题 / 对话内容 / 工作区内容）。 */
 export interface SearchHit {
-  kind: 'file' | 'chat' | 'chat-text';
+  kind: 'file' | 'chat' | 'chat-text' | 'content';
   id: string;
   label: string;
   hint: string;
-  /** chat-text：命中行数（其余类型无此字段）。 */
+  /** chat-text、content：命中行数（其余类型无此字段）。 */
   matchCount?: number;
 }
 

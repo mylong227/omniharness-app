@@ -2,11 +2,14 @@ import { AppText } from '../../i18n/AppText.ts';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { SafeFs } from './safeFs.ts';
+import type { NativeResearchFs } from './nativeResearchFs.ts';
 
 /** 工作区树/文件读取依赖：工作区根以 getter 注入，支持运行时切换工作区后仍取最新根。 */
 export interface WorkspaceTreeDeps {
   /** 当前生效工作区根（每次调用实时求值）。 */
   readonly workspaceRoot: () => string;
+  /** 原生调研 fs 客户端（R36；缺省 undefined = 纯 JS 路径）。 */
+  readonly native?: NativeResearchFs;
 }
 
 /**
@@ -19,16 +22,20 @@ export interface WorkspaceTreeDeps {
 export class WorkspaceTree {
   /** 当前工作区根（getter 注入，支持运行时切换项目）。 */
   private readonly workspaceRoot: () => string;
+  /** 原生调研 fs 客户端（缺省 undefined = 纯 JS 路径）。 */
+  private readonly native: NativeResearchFs | undefined;
 
   /**
-   * @param deps 工作区根访问器
+   * @param deps 工作区根访问器与可选原生客户端
    */
   public constructor(deps: WorkspaceTreeDeps) {
     this.workspaceRoot = deps.workspaceRoot;
+    this.native = deps.native;
   }
 
   /**
    * 列出工作区文件树（供 UI 左栏；防目录穿越）。
+   * R36：原生路径优先（`fs.scan_tree`，语义与 JS scan 逐字节对等），不可用时回退本地扫描。
    * @param params `{ path?: string; depth?: number }`，path 缺省为 `.`，depth 缺省 2
    * @returns `{ root: string; tree: unknown[] }`
    */
@@ -39,6 +46,10 @@ export class WorkspaceTree {
     const root = resolve(base, requested);
     if (!root.startsWith(base)) {
       throw new Error(AppText.t('路径越界工作区'));
+    }
+    const native = this.native?.scanTree(base, requested, maxDepth);
+    if (native !== undefined) {
+      return { root, tree: native.tree };
     }
     return { root, tree: this.scan(root, maxDepth, 0) };
   }

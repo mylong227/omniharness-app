@@ -22,6 +22,10 @@ export interface SearchAllResult {
   readonly messages?: SearchHit[];
   /** 内容命中触达扫描上限（服务端如实上报；旧服务端缺省为 undefined）。 */
   readonly messagesTruncated?: boolean;
+  /** 工作区内容命中（R36 文件调研底座；旧服务端缺省为 undefined）。 */
+  readonly contents?: SearchHit[];
+  /** 工作区内容命中触达上限（服务端如实上报；旧服务端缺省为 undefined）。 */
+  readonly contentsTruncated?: boolean;
 }
 
 /** 定时器调度签名（默认 window.setTimeout；单测注入立即执行版以获得确定性）。 */
@@ -56,6 +60,8 @@ export class SessionSearch {
   private groups: SearchGroup[] = [];
   /** 内容命中是否触达扫描上限（apply 时由返回体如实记录）。 */
   private truncatedMessages = false;
+  /** 工作区内容命中是否触达上限（R36；apply 时由返回体如实记录）。 */
+  private truncatedContents = false;
 
   /** 分组结果的线性视图（选中索引基于它）。 */
   private flat: SearchHit[] = [];
@@ -109,6 +115,14 @@ export class SessionSearch {
    */
   public isMessagesTruncated(): boolean {
     return this.truncatedMessages;
+  }
+
+  /**
+   * 取「工作区内容命中触达上限」标记（R36；渲染「内容命中已截断」提示用）。
+   * @returns 上次成功搜索是否发生截断。
+   */
+  public isContentsTruncated(): boolean {
+    return this.truncatedContents;
   }
 
   /**
@@ -206,8 +220,15 @@ export class SessionSearch {
    * @returns 无
    */
   private apply(q: string, r: SearchAllResult): void {
-    this.groups = SearchHitGrouper.group(r.files ?? [], r.chats ?? [], r.messages ?? [], q);
+    this.groups = SearchHitGrouper.group(
+      r.files ?? [],
+      r.chats ?? [],
+      r.messages ?? [],
+      q,
+      r.contents ?? [],
+    );
     this.truncatedMessages = r.messagesTruncated === true;
+    this.truncatedContents = r.contentsTruncated === true;
     this.flat = SearchHitGrouper.flat(this.groups);
     this.index = this.flat.length > 0 ? 0 : -1;
     this.loading = false;
