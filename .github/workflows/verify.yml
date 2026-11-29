@@ -57,7 +57,7 @@ jobs:
       - name: 端到端冒烟（真起 serve）
         run: npm run smoke
 
-      - name: 桌面纯逻辑判据（44 条；依赖已在前置步骤安装，与本地 desktop:test 同源）
+      - name: 桌面纯逻辑判据（55 条；依赖已在前置步骤安装，与本地 desktop:test 同源）
         run: |
           npm run desktop:build
           npm run desktop:test
@@ -143,8 +143,31 @@ jobs:
 
       # 只打包不发布：electron-builder.yml 配了 GitHub draft 发布，CI 无 GH_TOKEN 会直接报错；
       # 发布仍是人工动作（本地产物 + 手动上传），CI 只负责证明安装包能打出来并通过载荷校验。
+      #
+      # 签名凭据只从仓库 secrets/vars 注入（未配置时为空串 = 关闭）：没证书就产出 alpha 期的
+      # 未签名包，日志会明确写出「产物未签名 ⇒ SmartScreen …」；配了证书则整条链路自动签名。
+      # 路线、采购要求与变量清单见 docs/RELEASE-SIGNING.md。
       - name: 打 NSIS 安装包并校验载荷（stage + electron-builder --publish never + verify:package）
+        env:
+          OMNI_SIGNING_MODE: ${{ vars.OMNI_SIGNING_MODE }}
+          OMNI_SIGNING_REQUIRED: ${{ vars.OMNI_SIGNING_REQUIRED }}
+          OMNI_SIGNING_PUBLISHER: ${{ vars.OMNI_SIGNING_PUBLISHER }}
+          OMNI_SIGNING_CERT_SUBJECT: ${{ vars.OMNI_SIGNING_CERT_SUBJECT }}
+          OMNI_SIGNING_AZURE_ENDPOINT: ${{ vars.OMNI_SIGNING_AZURE_ENDPOINT }}
+          OMNI_SIGNING_AZURE_ACCOUNT: ${{ vars.OMNI_SIGNING_AZURE_ACCOUNT }}
+          OMNI_SIGNING_AZURE_PROFILE: ${{ vars.OMNI_SIGNING_AZURE_PROFILE }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         run: npm run desktop:dist:ci
+
+      # 签名是硬结论：`OMNI_SIGNING_REQUIRED=1` 的发布必须通过 Valid + 时间戳 + 发布者核验。
+      # 未要求签名的 alpha 包里这一步跳过（未签名已在 verify:package 的报告模式里显式登记）。
+      - name: 签名核验（要求签名时：Valid + RFC3161 时间戳 + 发布者一致）
+        if: vars.OMNI_SIGNING_REQUIRED == '1'
+        run: npm --prefix desktop run signing:check
 
       - name: 上传安装包
         uses: actions/upload-artifact@v4

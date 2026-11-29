@@ -1,12 +1,16 @@
 /**
  * 发布产物清单（2026-10-25）：把安装包/解包目录/版本/commit 绑定成一份可校验 JSON。
  *
- * 不伪造代码签名：签名状态明确写 `signed:false`，完整性用 SHA256 + `.sha256` 清单表达。
+ * 不伪造代码签名：签名事实由 `SignatureInspector` 从操作系统取（2026-11-29 起），
+ * 完整性用 SHA256 + `.sha256` 清单表达。取不到就写 `signed: null`（未知），
+ * 不写 `false` 冒充「确认未签名」。
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SignatureInspector, type SignatureFacts } from './lib/signatureInspector.mts';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const release = join(root, 'release');
@@ -78,8 +82,31 @@ if (!existsSync(setup) || !existsSync(unpacked)) {
 }
 const unpackedStats = walk(unpacked);
 const hash = createHash('sha256').update(readFileSync(setup)).digest('hex');
+
+/**
+ * 取安装包的真实签名事实。
+ * @param file 安装包绝对路径。
+ * @returns `signed=true` 表示**有签名者**（自签名/链不受信也算签了——链状态看 `signature.status`）；
+ *          `null` 表示取不到（平台不支持/采样失败）。
+ */
+function describeSignature(file: string): { signed: boolean | null; signature: SignatureFacts | null } {
+  if (!SignatureInspector.isSupported()) return { signed: null, signature: null };
+  try {
+    const facts = SignatureInspector.inspect([file], [tmpdir(), join(root, '..', '.tmp')])[0];
+    if (facts === undefined) return { signed: null, signature: null };
+    return { signed: facts.subject !== null, signature: facts };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`⚠ 签名采样失败，清单记 signed=null：${message}\n`);
+    return { signed: null, signature: null };
+  }
+}
+
+const signatureFacts = describeSignature(setup);
 const shaFile = `${setup}.sha256`;
 const declared = existsSync(shaFile) ? (readFileSync(shaFile, 'utf8').trim().split(/\s+/u)[0] ?? null) : null;
+// 三态：没有旁车清单时是「未知」而不是「不匹配」——不能把缺失说成不一致。
+const shaMatches = declared === null ? null : declared.toLowerCase() === hash;
 const manifest = {
   product: productName,
   version: pkg.version,
@@ -89,9 +116,8 @@ const manifest = {
     file: installerName,
     bytes: statSync(setup).size,
     sha256: hash,
-    sha256ManifestMatches: declared?.toLowerCase() === hash,
-    signed: false,
-    signature: null,
+    sha256ManifestMatches: shaMatches,
+    ...signatureFacts,
     rollbackDir: 'OmniHarness.previous',
   },
   unpacked: {
@@ -102,8 +128,14 @@ const manifest = {
 };
 const out = join(release, 'RELEASE_MANIFEST.json');
 writeFileSync(out, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+const signedLabel =
+  signatureFacts.signed === true
+    ? `true（发布者=${signatureFacts.signature?.subject ?? '未知'}，链=${signatureFacts.signature?.status ?? '-'}）`
+    : signatureFacts.signed === false
+      ? 'false（未签名，SmartScreen 会拦首次运行）'
+      : 'null（未能采样）';
 process.stdout.write(
   `✅ 发布清单：${out}\n` +
     `   version=${pkg.version} installer=${(manifest.installer.bytes / 1024 / 1024).toFixed(1)} MB ` +
-    `sha256=${hash.slice(0, 12)}… signed=false\n`,
+    `sha256=${hash.slice(0, 12)}… signed=${signedLabel}\n`,
 );

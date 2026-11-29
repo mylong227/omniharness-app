@@ -15,7 +15,7 @@
 | ---- | ---- | ---- |
 | `src/` | **后端宿主**：HTTP/SSE、JSON-RPC（118 方法，21 个域模块声明式注册）、会话存储、审批/沙箱、插件宿主、CLI、MCP/ACP/AG-UI | `src/apps` + `src/host/kernel/`（20 域对接面）+ `src/host/extensions/`（app 自有扩展层） |
 | `web/` | **前端**：React 19 工作台（会话/工具/计划/变更/设置/审计/插件…） | 330 个源文件（含 14 个 en 词条分片）+ 196 个前端判据文件；后端 47 个判据文件，合计 243 判据文件 / 1113 用例 |
-| `desktop/` | **桌面端**：Electron 主进程 + preload（窗口/托盘/菜单/更新/侧车监督） | 36 个源文件，44 条纯逻辑判据 |
+| `desktop/` | **桌面端**：Electron 主进程 + preload（窗口/托盘/菜单/更新/侧车监督） | 36 个源文件，55 条纯逻辑判据 |
 
 运行形态：
 
@@ -58,6 +58,11 @@ npm run dev            # 开发回路：后端 serve + Vite dev server（HMR，5
 
 两者是 `npm start` / `npm run desktop:dist` 的薄包装，参数语义与对应命令一致。
 
+> **安装包当前未签名**：Windows 首次运行会弹 SmartScreen「Windows 保护了你的电脑」→
+> 「更多信息 → 仍要运行」。这是没配代码签名证书的**预期行为**，不是安装包损坏；先用发布页的
+> SHA-256 校验再放行。签名路线、成本、配置（含 CI secrets）与「为什么买了证书也需累积信誉」
+> 见 [docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md)。
+
 接真模型（缺省 mock 适配器，零凭据可跑）：
 
 ```powershell
@@ -99,9 +104,10 @@ console.log(harness.url);            // http://127.0.0.1:<port>/?token=…
 | `npm run smoke` | **端到端**：真起 serve，验启动令牌、`/healthz` `/readyz` `/`、`/rpc config.get` |
 | `npm run serve` | 只起 backend serve（需先 `npm run build` + `build:web`） |
 | `npm run example:embed` | 跑可运行嵌入样例（需先 `npm run build`；见 examples/embed-demo.mjs） |
-| `npm run desktop:build` / `desktop:test` | 打包主进程 / 44 条纯逻辑判据 |
+| `npm run desktop:build` / `desktop:test` | 打包主进程 / 55 条纯逻辑判据 |
 | `npm run desktop:smoke` | **真实桌面 GUI 验收**：窗口 / 侧车 / UI origin / DOM 挂载，退出码即结论 |
-| `npm run desktop:stage` / `desktop:dist` | 打包资源（含 vendor）/ NSIS 安装包 |
+| `npm run desktop:stage` / `desktop:dist` | 打包资源（含 vendor）/ NSIS 安装包（按签名配置自动签名） |
+| `npm run desktop:signing:plan` / `desktop:signing:check` | 只打印签名计划（不发包）/ 签名硬门禁（Valid + 时间戳 + 发布者一致） |
 | `npm run verify` | kernel:check → docs:check → typecheck → 判据 → 后端构建 → 前端构建 → 冒烟 → 桌面构建与判据 |
 
 ## 4. 环境变量
@@ -203,7 +209,7 @@ src/host/kernel/<域>.ts —— 20 个自动生成的分域 re-export，无实�
 | 前端构建 `npm run build:web` | ✅ 单入口 + vendor-react / vendor-antd 分块 |
 | 判据 `npm run web:test` | ✅ 243 文件 / 1113 用例（含 parity/守卫/家具/嵌入 API/JCS golden/审计修复/影子扫描判据；双项目并行化） |
 | 端到端 `npm run smoke` | ✅ 9/9（banner token、`/healthz`、`/readyz`、`/` HTML、`/rpc config.get`、`sessions.list`、原生内核实载） |
-| 桌面 `desktop:build` + `desktop:test` | ✅ 44/44（含 ipcGuards 三组 + CSP 哈希门禁 + 配置告警码↔文案键 parity） |
+| 桌面 `desktop:build` + `desktop:test` | ✅ 55/55（含 ipcGuards 三组 + CSP 哈希门禁 + 配置告警码↔文案键 parity + 签名配置解析） |
 | 嵌入 API 实测 | ✅ `createOmniHarness` 启动 / healthz 200 / RPC 往返 / 优雅关闭（另有自动判据 tests/embedApi.test.ts） |
 | `rpc.list` 自描述 | ✅ 一次调用返回 118 个内置方法 → 归属模块/插件（打包/嵌入形态少 5 个市场方法属正常） |
 
@@ -214,7 +220,7 @@ src/host/kernel/<域>.ts —— 20 个自动生成的分域 re-export，无实�
 - 内核来自 `../omniharness-kernel` 的 `v0.1.0-alpha.56` tag；`vendor/*.tgz` 是它的发行物，
   **不是**第二份源码。重建用 `npm run kernel:vendor`（tag 缺省自 package.json 解析）。
 - 上游的 `tests/`、`crates/`、`third-party/`、看板与审计脚本没有切过来：本仓的判据是
-  1113 用例（前端 196 文件 + 后端 47 文件）+ 桌面 44 条 + 冒烟 9 条 + 内核边界 9 条。
+  1113 用例（前端 196 文件 + 后端 47 文件）+ 桌面 55 条 + 冒烟 9 条 + 内核边界 9 条。
 
 ## License
 

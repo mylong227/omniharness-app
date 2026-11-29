@@ -42,6 +42,11 @@ protocols:
 win:
   # 应用与安装包共用的多尺寸品牌图标（16–256 每档单独渲染，见 static/icon.svg）。
   icon: static/icon.ico
+  # 代码签名**不在本文件配死**：凭据随环境变化（USB token / 云 HSM / Azure Artifact Signing），
+  # 由 scripts/lib/signingConfig.mts 解析后以 CLI 覆盖参数注入。注意 26.x 的键位：
+  # 发布者与证书主题在 win.signtoolOptions.*（顶层 win.publisherName 已被移除，写了会 schema 校验失败），
+  # Azure 走 win.azureSignOptions.*。没配证书时 electron-builder 会静默跳过签名，
+  # 所以本仓用 signing:plan / signing:check 兜底。路线与变量清单见 ../docs/RELEASE-SIGNING.md。
   target:
     - target: nsis
       arch:

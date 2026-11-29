@@ -8,9 +8,36 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { WorkspaceGuardError as WorkspaceGuardErrorShape } from '../src/main/ipcGuards.ts';
+import type { SignatureFacts } from './lib/signatureInspector.mts';
 
 const out = join(process.cwd(), '..', '.tmp', 'desktop-tests');
 mkdirSync(out, { recursive: true });
+
+/**
+ * 判据用的可写暂存根：优先系统 TEMP；受限沙箱（本仓受限执行环境）里 `os.tmpdir()` 不可写，
+ * 回落到仓库 `.tmp/desktop-scratch`——否则整批判据会因为 mkdtemp EPERM 而红，掩盖真实回归。
+ */
+const scratchCandidate = [tmpdir(), join(process.cwd(), '..', '.tmp', 'desktop-scratch')].find((root) => {
+  try {
+    mkdirSync(root, { recursive: true });
+    const probe = mkdtempSync(join(root, 'probe-'));
+    rmSync(probe, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+});
+if (scratchCandidate === undefined) throw new Error('判据没有可写暂存目录（TEMP 与 .tmp 均不可写）');
+const scratchRoot: string = scratchCandidate;
+
+/**
+ * 在暂存根下建一次性目录。
+ * @param prefix 目录前缀。
+ * @returns 目录绝对路径。
+ */
+function mkScratch(prefix: string): string {
+  return mkdtempSync(join(scratchRoot, prefix));
+}
 
 /**
  * esbuild 原生二进制路径。
@@ -73,6 +100,7 @@ bundle('src/main/app/HarnessRestartPolicy.ts', 'restartPolicy');
 bundle('src/main/app/WindowLifecycle.ts', 'windowLifecycle');
 bundle('src/main/app/SmokeHarness.ts', 'smokeHarness');
 bundle('src/main/app/AppIcon.ts', 'appIcon');
+bundle('src/main/app/AppUserModel.ts', 'appUserModel');
 bundle('src/main/app/HarnessStartFailure.ts', 'harnessFailure');
 // 打包载荷门禁：纯 JS 模块，直接 import（不经过 esbuild）。
 const { PackagedPayloadCheck } = await import('./lib/payloadCheck.mts');
@@ -96,6 +124,7 @@ const { HarnessRestartPolicy } = await import(pathToFileURL(join(out, 'restartPo
 const { WindowLifecycle } = await import(pathToFileURL(join(out, 'windowLifecycle.cjs')).href);
 const { SmokeHarness } = await import(pathToFileURL(join(out, 'smokeHarness.cjs')).href);
 const { resolveAppIconPath } = await import(pathToFileURL(join(out, 'appIcon.cjs')).href);
+const { resolveAppUserModelId } = await import(pathToFileURL(join(out, 'appUserModel.cjs')).href);
 const { HarnessStartFailure } = await import(
   pathToFileURL(join(out, 'harnessFailure.cjs')).href
 );
@@ -573,6 +602,21 @@ test('窗口/任务栏图标：Windows 取多尺寸 ICO，其它平台取 512 PN
   );
 });
 
+test('AppUserModelID：产品态用 appId，开发态加 .dev（免得 dev 窗口认领产品快捷方式图标）', () => {
+  // 2026-11-29 用户截图：任务栏显示 Electron 图标。根因是开发态 electron.exe 与已安装产品
+  // 共用同一 AUMID，而起始菜单里留着一条指向 electron.exe 的旧 Electron.lnk ⇒ Windows 按
+  // 「同 AUMID 的快捷方式图标」渲染。产品态必须保持原 appId（快捷方式/通知/更新都依赖它）。
+  assert.equal(resolveAppUserModelId('com.mylong227.omniharness', true), 'com.mylong227.omniharness');
+  assert.equal(resolveAppUserModelId('com.mylong227.omniharness', false), 'com.mylong227.omniharness.dev');
+  assert.equal(resolveAppUserModelId('  com.acme.app  ', false), 'com.acme.app.dev');
+  const main = readFileSync(join(process.cwd(), 'src', 'main', 'main.ts'), 'utf8');
+  assert.match(
+    main,
+    /setAppUserModelId\(resolveAppUserModelId\(config\.app\.appId, app\.isPackaged\)\)/u,
+    'AUMID 必须经 AppUserModel 解析（产品态/开发态分离），不能在 main 里直接写 config.app.appId',
+  );
+});
+
 test('HarnessStartFailure：详情带侧车最近输出，非本类异常保持原文', () => {
   const failure = new HarnessStartFailure('等待 Harness 就绪超时（30000ms）', [
     '',
@@ -595,7 +639,7 @@ test('HarnessStartFailure：详情带侧车最近输出，非本类异常保持�
 });
 
 test('PackagedPayloadCheck：载荷与当前工作树逐字节比对，能识别旧包/缺 BUILD_INFO', () => {
-  const fixture = mkdtempSync(join(tmpdir(), 'omni-payload-'));
+  const fixture = mkScratch('omni-payload-');
   const backend = join(fixture, 'backend');
   const payload = join(fixture, 'payload');
   try {
@@ -771,7 +815,7 @@ test('TrayService busy 态：创建时已在跑 ⇒ 直接以 busy 变体起盘'
 
 test('TrayService busy 态：变体缺失 ⇒ 回退常规图标，不抛错', () => {
   const state = resetElectronMock();
-  const dir = mkdtempSync(join(tmpdir(), 'omni-tray-'));
+  const dir = mkScratch('omni-tray-');
   try {
     const iconPath = join(dir, 'icon.png');
     copyFileSync(join(process.cwd(), 'static', 'icon.png'), iconPath);
@@ -1030,7 +1074,7 @@ test('ipcGuards.trustRejection：sender / 主 frame / origin 三重校验（2026
 });
 
 test('ipcGuards.assertRevealPathInside：revealPath 白名单（仅工作区子树）', () => {
-  const root = mkdtempSync(join(tmpdir(), 'omni-guard-'));
+  const root = mkScratch('omni-guard-');
   try {
     mkdirSync(join(root, 'sub'), { recursive: true });
     assert.equal(
@@ -1117,4 +1161,205 @@ test('桌面壳零裸 CJK 字面量：ipc.ts / window.ts 的用户可见文案�
     [],
     '桌面壳面文件出现裸中文：用户可见文案进 i18n/messages.ts（双语）；注释请放在注释里（判据已剥离注释，不误伤）',
   );
+});
+
+// ── 签名配置与 Authenticode 采样（2026-11-29）──────────────────────────────────
+// 纯逻辑，不需要证书、不需要 Windows：签名配置是 env → 事实的解析，采样解析是
+// 字符串 → 事实的收窄。真签名核验（Get-AuthenticodeSignature）由 signing:check 在
+// Windows 上跑，不在这里伪造。
+const { SigningConfig } = await import('./lib/signingConfig.mts');
+const { SignatureInspector } = await import('./lib/signatureInspector.mts');
+
+test('SigningConfig：未配置凭据 ⇒ none，不阻断且明确写出 SmartScreen 后果', () => {
+  const config = SigningConfig.fromEnv({});
+  assert.equal(config.mode, 'none');
+  assert.equal(config.isSigned(), false);
+  assert.equal(config.blockedReason(), null);
+  assert.deepEqual([...config.electronBuilderOverrides()], []);
+  assert.match(config.summary(), /SmartScreen/u);
+  assert.match(config.summary(), /仍要运行/u);
+});
+
+test('SigningConfig：auto + PFX 凭据 ⇒ pfx，覆盖参数只补发布者（证书与口令走 electron-builder 原生 env）', () => {
+  const config = SigningConfig.fromEnv({
+    WIN_CSC_LINK: 'C:/certs/omni.pfx',
+    CSC_KEY_PASSWORD: 'not-logged',
+    OMNI_SIGNING_PUBLISHER: 'OmniHarness',
+  });
+  assert.equal(config.mode, 'pfx');
+  assert.deepEqual([...config.electronBuilderOverrides()], [
+    '--config.win.signtoolOptions.publisherName=OmniHarness',
+  ]);
+  assert.match(config.summary(), /PFX/u);
+  assert.match(config.summary(), /口令=已设置/u);
+  // 证书内容/口令绝不进日志：摘要里只允许出现变量名与「已设置」。
+  assert.doesNotMatch(config.summary(), /not-logged/u);
+  assert.doesNotMatch(config.summary(), /omni\.pfx/u);
+});
+
+test('SigningConfig：auto + 证书存储主题 ⇒ store（USB token / 云 HSM 虚拟卡路线）', () => {
+  const config = SigningConfig.fromEnv({
+    OMNI_SIGNING_CERT_SUBJECT: 'OmniHarness Labs',
+    OMNI_SIGNING_PUBLISHER: 'OmniHarness Labs',
+  });
+  assert.equal(config.mode, 'store');
+  assert.equal(config.certificateSubject, 'OmniHarness Labs');
+  assert.deepEqual([...config.electronBuilderOverrides()], [
+    '--config.win.signtoolOptions.publisherName=OmniHarness Labs',
+    '--config.win.signtoolOptions.certificateSubjectName=OmniHarness Labs',
+  ]);
+  assert.match(config.summary(), /证书存储/u);
+});
+
+test('SigningConfig：azure 三件套 ⇒ 翻成 win.azureSignOptions 四项覆盖参数', () => {
+  const config = SigningConfig.fromEnv({
+    OMNI_SIGNING_AZURE_ENDPOINT: 'https://eus.codesigning.azure.net',
+    OMNI_SIGNING_AZURE_ACCOUNT: 'omni-signing',
+    OMNI_SIGNING_AZURE_PROFILE: 'omni-public',
+    OMNI_SIGNING_PUBLISHER: 'OmniHarness',
+    AZURE_TENANT_ID: 'tenant',
+    AZURE_CLIENT_ID: 'client',
+    AZURE_CLIENT_SECRET: 'secret',
+  });
+  assert.equal(config.mode, 'azure');
+  const overrides = [...config.electronBuilderOverrides()];
+  assert.equal(overrides.length, 4);
+  assert.ok(overrides.includes('--config.win.azureSignOptions.endpoint=https://eus.codesigning.azure.net'));
+  assert.ok(overrides.includes('--config.win.azureSignOptions.certificateProfileName=omni-public'));
+  assert.ok(overrides.includes('--config.win.azureSignOptions.publisherName=OmniHarness'));
+  // Azure 模式下不与 signtoolOptions 混用（electron-builder 见到 azureSignOptions 即选 Azure 管理器）。
+  assert.equal(overrides.some((item) => item.includes('signtoolOptions')), false);
+  assert.match(config.summary(), /环境凭据齐备/u);
+});
+
+test('SigningConfig：非法组合 fail-fast（缺字段点名变量、多套凭据要显式模式、缺发布者）', () => {
+  assert.throws(
+    () => SigningConfig.fromEnv({ OMNI_SIGNING_MODE: 'azure', OMNI_SIGNING_AZURE_ENDPOINT: 'e' }),
+    /Azure Artifact Signing 还缺/u,
+  );
+  assert.throws(
+    () => SigningConfig.fromEnv({ WIN_CSC_LINK: 'x.pfx', OMNI_SIGNING_CERT_SUBJECT: 'y' }),
+    /多套签名凭据/u,
+  );
+  assert.throws(() => SigningConfig.fromEnv({ OMNI_SIGNING_MODE: 'pfx' }), /WIN_CSC_LINK/u);
+  assert.throws(() => SigningConfig.fromEnv({ OMNI_SIGNING_MODE: 'store' }), /OMNI_SIGNING_CERT_SUBJECT/u);
+  assert.throws(() => SigningConfig.fromEnv({ OMNI_SIGNING_MODE: 'signtool' }), /只接受 auto/u);
+  assert.throws(() => SigningConfig.fromEnv({ OMNI_SIGNING_REQUIRED: 'maybe' }), /只接受 0\/1/u);
+  assert.throws(() => SigningConfig.fromEnv({ WIN_CSC_LINK: 'x.pfx' }), /OMNI_SIGNING_PUBLISHER/u);
+});
+
+test('SigningConfig：OMNI_SIGNING_REQUIRED=1 且无证书 ⇒ 构建前阻断（不产出静默未签名包）', () => {
+  const config = SigningConfig.fromEnv({ OMNI_SIGNING_REQUIRED: '1' });
+  const reason = config.blockedReason();
+  assert.notEqual(reason, null);
+  assert.match(String(reason), /SmartScreen/u);
+  assert.match(config.summary(), /⛔/u);
+  // 有证书时不阻断，且 required 只影响「没有证书」这一种情形。
+  const signed = SigningConfig.fromEnv({
+    OMNI_SIGNING_REQUIRED: '1',
+    WIN_CSC_LINK: 'x.pfx',
+    OMNI_SIGNING_PUBLISHER: 'OmniHarness',
+  });
+  assert.equal(signed.blockedReason(), null);
+});
+
+test('SignatureInspector.parse：数组/单对象/BOM 都能收窄，缺关键字段即抛', () => {
+  const arrayJson =
+    '\uFEFF' +
+    JSON.stringify([
+      {
+        path: 'C:/app/OmniHarness.exe',
+        status: 'Valid',
+        statusMessage: 'ok',
+        signatureType: 'Authenticode',
+        subject: 'CN=OmniHarness Labs, O=OmniHarness',
+        issuer: 'CN=Trusted CA',
+        thumbprint: 'ABCDEF',
+        timestamped: true,
+        notAfter: '2027-11-29T00:00:00Z',
+      },
+    ]);
+  const rows = SignatureInspector.parse(arrayJson);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.status, 'Valid');
+  assert.equal(rows[0]?.timestamped, true);
+  assert.equal(rows[0]?.subject, 'CN=OmniHarness Labs, O=OmniHarness');
+
+  // PowerShell 单元素数组会被 ConvertTo-Json 降级成对象。
+  const single = SignatureInspector.parse(
+    JSON.stringify({ path: 'a.exe', status: 'NotSigned', statusMessage: 'unsigned' }),
+  );
+  assert.equal(single.length, 1);
+  assert.equal(single[0]?.status, 'NotSigned');
+  assert.equal(single[0]?.signatureType, null);
+  assert.equal(single[0]?.timestamped, false);
+
+  assert.throws(() => SignatureInspector.parse(JSON.stringify([{ path: 'a.exe' }])), /缺少 path \/ status/u);
+  assert.throws(() => SignatureInspector.parse('   '), /采样输出为空/u);
+});
+
+const { SignatureVerdictPolicy } = await import('./lib/signatureVerdict.mts');
+
+/** 造一条签名事实（默认 = 受信、带时间戳、发布者匹配）。 */
+function factsOf(patch: Partial<SignatureFacts>): SignatureFacts {
+  return Object.freeze({
+    path: 'C:/app/OmniHarness.exe',
+    status: 'Valid',
+    statusMessage: 'ok',
+    signatureType: 'Authenticode',
+    subject: 'CN=OmniHarness Development, O=OmniHarness',
+    issuer: 'CN=OmniHarness Development',
+    thumbprint: 'ABC123',
+    timestamped: true,
+    notAfter: '2029-11-29T00:00:00Z',
+    ...patch,
+  });
+}
+
+test('SignatureVerdictPolicy：受信 Valid + 时间戳 + 发布者匹配才通过；缺时间戳在发布门禁下判红', () => {
+  const strict = { requireSigned: true, publisher: 'OmniHarness' };
+  const ok = SignatureVerdictPolicy.judge(factsOf({}), strict);
+  assert.equal(ok.kind, 'valid');
+  assert.equal(ok.ok, true);
+  assert.deepEqual([...ok.problems], []);
+
+  const noTimestamp = SignatureVerdictPolicy.judge(factsOf({ timestamped: false }), strict);
+  assert.equal(noTimestamp.ok, false);
+  assert.match(String(noTimestamp.problems[0]), /时间戳/u);
+  // 报告模式不要求时间戳：同样的产物在非发布校验下不该红。
+  const report = SignatureVerdictPolicy.judge(factsOf({ timestamped: false }), {
+    requireSigned: false,
+    publisher: null,
+  });
+  assert.equal(report.ok, true);
+});
+
+test('SignatureVerdictPolicy：自签名（UnknownError + 有签名者）判为 untrusted，不是「未签名」', () => {
+  const verdict = SignatureVerdictPolicy.judge(
+    factsOf({ status: 'UnknownError', signatureType: 'Authenticode', timestamped: true }),
+    { requireSigned: true, publisher: 'OmniHarness' },
+  );
+  assert.equal(verdict.kind, 'untrusted');
+  assert.equal(verdict.ok, false);
+  assert.match(String(verdict.problems[0]), /证书链不受信/u);
+  assert.doesNotMatch(String(verdict.problems[0]), /未签名/u);
+  // 没有签名者就还是「未签名」。
+  const unsigned = SignatureVerdictPolicy.judge(
+    factsOf({ status: 'NotSigned', signatureType: 'None', subject: null, timestamped: false }),
+    { requireSigned: false, publisher: null },
+  );
+  assert.equal(unsigned.kind, 'unsigned');
+  assert.match(String(unsigned.problems[0]), /未签名（Status=NotSigned）/u);
+});
+
+test('SignatureVerdictPolicy：发布者不符要给出期望与实际（更新包校验靠这条）', () => {
+  const verdict = SignatureVerdictPolicy.judge(factsOf({}), {
+    requireSigned: true,
+    publisher: 'Somebody Else Ltd',
+  });
+  assert.equal(verdict.kind, 'valid');
+  assert.equal(verdict.ok, false);
+  assert.match(String(verdict.problems[0]), /发布者不符.*Somebody Else Ltd/u);
+  assert.equal(SignatureVerdictPolicy.matchesPublisher('CN=OmniHarness Development', 'omniharness'), true);
+  assert.equal(SignatureVerdictPolicy.matchesPublisher(null, 'OmniHarness'), false);
 });

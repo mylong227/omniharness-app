@@ -83,7 +83,7 @@ node node_modules/electron/install.js
 cd desktop
 npm run stage   # 复制 dist/web/defaults/native + node.exe + 生产依赖到 .desktop-stage/harness
 npm run pack    # 只出 --dir（验证布局）
-npm run dist    # NSIS 安装包（未配置签名）
+npm run dist    # NSIS 安装包（按签名配置自动签名；无证书则未签名并明确告警）
 ```
 
 `stage` 会：
@@ -126,11 +126,11 @@ npm run dist    # NSIS 安装包（未配置签名）
 npm run installer        # electron-builder nsis 目标 + 生成安装包 .sha256
 ```
 
-脚本内部等价于 `electron-builder --win nsis --x64 --prepackaged release/win-unpacked
---config.win.signExecutable=false`：本机没有 `winCodeSign` 缓存（未做签名）时，跳过签名是
-必需的，否则 electron-builder 会尝试联网下载签名工具；注意用 `signExecutable: false` 而不是
-`signAndEditExecutable: false`——后者会连 exe 图标/版本资源一起跳过；要签名的正式包走
-`npm run dist`。
+脚本内部等价于 `electron-builder --win nsis --x64 --prepackaged release/win-unpacked`，签名参数由
+`SigningConfig` 决定：没配证书时自动加 `--config.win.signExecutable=false`（跳过签名、
+不联网下载 `winCodeSign`），配了证书则改走签名覆盖参数（安装包与正式包同样带签名）。
+注意用 `signExecutable: false` 而不是 `signAndEditExecutable: false`——后者会连 exe 图标/版本资源
+一起跳过；要签名的正式包走 `npm run dist`。
 
 > 本机打包小抄（2026-11-14 实测）：如果 electron-builder 卡在
 > `unpacking default Electron distribution`，用 `--config.electronDist=<desktop>/node_modules/electron/dist`
@@ -152,6 +152,32 @@ npm run installer        # electron-builder nsis 目标 + 生成安装包 .sha25
 
 真机验收：`verify:package` 会打印 `build=<版本> · <kernel> · <builtAt> · <commit>`，可据此
 确认安装包里的侧车就是本次提交构建的那一份。
+
+### 4.0.2 代码签名与 SmartScreen（2026-11-29）
+
+没配证书时 electron-builder 只打一行 `no code signing certificate configured, signing is skipped`
+就继续出包——应用 exe、侧车 `node.exe`、内核 `omni-cli.exe`、安装包全部静默未签名，用户装的时候
+才看到 SmartScreen「更多信息 → 仍要运行」。现在这条链路由本仓自己裁决：
+
+```powershell
+npm run signing:plan     # 这次会怎么签？（不发包；要求签名却没证书时直接判红）
+npm run dist             # packArtifacts：先裁决签名 → 再 electron-builder
+npm run signing:check    # 硬门禁：Valid + RFC3161 时间戳 + 发布者一致，否则退出码 1
+```
+
+- 配置单一真源在 `scripts/lib/signingConfig.mts`，四种模式：`none` / `pfx` / `store`（USB token、
+  云 HSM 虚拟卡——2023-06 后新证书的现实形态）/ `azure`（Microsoft Artifact Signing）；
+  环境变量清单见 [../docs/RELEASE-SIGNING.md](../docs/RELEASE-SIGNING.md)。
+- `OMNI_SIGNING_REQUIRED=1` 时，`packArtifacts` 在**出包前**阻断「要求签名但没有证书」；
+  `verify:package` 末尾自动跑签名核验（报告模式），`signing:check` 是发布用的硬门禁。
+- 签名事实进 `RELEASE_MANIFEST.json`（`installer.signed` + `installer.signature`），不再硬编码
+  `signed:false`；签名后 `app-update.yml` 带 `publisherName`，更新包校验发布者一致。
+- **买了证书也不等于 SmartScreen 立刻消失**：信誉按文件累积，EV 的「即时信誉」已被微软取消。
+  细节、成本与三条路线的门槛见 [../docs/RELEASE-SIGNING.md](../docs/RELEASE-SIGNING.md)。
+- **没有免费的「公信」证书**：CA 早已停发。免费的只有自签名（`scripts/makeTestSigningCert.ps1`
+  生成 PFX/CER，不解决 SmartScreen，只适合内部/自测）与 SignPath Foundation / Microsoft Store
+  （免费但需申请审核）。自签名产物的签名核验结论是 `untrusted`（已签名、链不受信），
+  与 `unsigned` 分开呈现——文档 §6.5 有实测命令。
 
 ### 布局
 
@@ -325,10 +351,11 @@ $env:OMNI_SMOKE_OUT='D:\tmp\smoke.json'; npm run smoke # 指定结果落盘位�
 1. **GUI 冒烟常态化** ✅：真实桌面验收已跑通（2026-11-04 8/8；验收记录文档已随
    2026-11-20 文档库清理退役，验收动作本身在 `desktop:smoke` 可重复执行）；CI 已接
    `workflow_dispatch` 手动门，发版前触发一次即可。
-2. **安装包** ⏸ 外部条件项（非代码遗留）：代码签名需要证书采购决策；N-1 升级实跑需要
-   两个历史版本的真实安装环境——均属发布运维，代码侧已就绪（publish 已指本仓 omniharness-app，
-   releaseManifest 按版本推导；2026-11-20 收口）。卸载保留 `~/.omniharness` 与高 DPI 验收
-   随下次出包一并核对。
+2. **安装包** ⏸ 剩余外部条件项（非代码遗留）：**代码签名链路已就绪**（2026-11-29：配置单源 +
+   出包前阻断 + 签名核验门禁 + 清单记真实签名事实，见 §4.0.2），剩下的只是证书采购/实名核验
+   与真签名实跑——签名成功路径要等证书到位才能回填结论。N-1 升级实跑需要两个历史版本的真实
+   安装环境，同属发布运维（publish 已指本仓 omniharness-app，releaseManifest 按版本推导；
+   2026-11-20 收口）。卸载保留 `~/.omniharness` 与高 DPI 验收随下次出包一并核对。
 3. **安全复核余项** ✅ 接受项终态：script-src 哈希白名单与 `revealPath` 工作区白名单已就位
    （2026-11-08）；CSP 的 style-src unsafe-inline 替代方案受 antd cssinjs 限制，已登记为
    **接受项**（非待办）——Renderer 权限白名单细化同批完成（notifications + clipboard-
@@ -346,7 +373,9 @@ $env:OMNI_SMOKE_OUT='D:\tmp\smoke.json'; npm run smoke # 指定结果落盘位�
 
 - 当前直接复用现有 Web 工作台；**还不是 Codex 式的全新 React UI**。
 - 托盘/通知/深链/开机启动/更新已接线，但 GUI 级验证需真实桌面；本会话 Electron 沙箱不允许。
-- 自动更新/安装包未签名，未完成 N-1 实跑；`npm run dist` 需要 electron-builder 下载 NSIS/winCodeSign。
+- 安装包当前**未签名**（证书未采购，SmartScreen 会拦首次运行）；签名链路已就绪但成功路径未实跑
+  （§4.0.2、[../docs/RELEASE-SIGNING.md](../docs/RELEASE-SIGNING.md)）。未完成 N-1 升级实跑；
+  `npm run dist` 需要 electron-builder 下载 NSIS/winCodeSign。
 - GUI 冒烟验收已脚本化（§7.1）且真实桌面已跑通（2026-11-04 8/8）；
   本仓受限 shell 里 Electron 仍起不来；macOS/Linux 未验证；`stageHarness`/`nodeBinary` 已按
   平台分支，但 electron-builder 配置目前只配 Windows。
@@ -370,5 +399,32 @@ $env:OMNI_SMOKE_OUT='D:\tmp\smoke.json'; npm run smoke # 指定结果落盘位�
 就会显示它。处置：删掉多余快捷方式，重启 Explorer（任务栏）后重新启动应用；安装器现在会在
 安装完成时 `SHChangeNotify` 刷新图标缓存。开发时不要给 `electron.exe` 建带产品 AUMID 的
 开始菜单快捷方式。
+
+2026-11-29 实测复现与加固（用户截图「任务栏显示图标不是 logo icon」）：本机 `Electron.lnk`
+（target = `desktop\node_modules\electron\dist\electron.exe`）与 `OmniHarness.lnk` **共用**产品
+AUMID，Windows 取到了前者的 Electron 图标；删掉它之后只剩 `OmniHarness.lnk`（图标=exe 内嵌 Ω）。
+两处加固：
+
+- 开发态改用独立 AUMID（`com.mylong227.omniharness.dev`，见
+  [`src/main/app/AppUserModel.ts`](src/main/app/AppUserModel.ts)）：dev 窗口与产品快捷方式
+  永远不互相认领，产品态 AUMID 保持不变（快捷方式/通知/更新通道都依赖它）。
+- 排查一条命令（PowerShell）：列出所有快捷方式里 AUMID 等于产品 id 的项，非 `OmniHarness.exe`
+  的一律删掉：
+
+```powershell
+$id = 'com.mylong227.omniharness'
+$shell = New-Object -ComObject Shell.Application
+$sh = New-Object -ComObject WScript.Shell
+$dirs = @("$env:APPDATA\Microsoft\Windows\Start Menu\Programs",
+          "$env:PROGRAMDATA\Microsoft\Windows\Start Menu\Programs",
+          "$env:USERPROFILE\Desktop", "$env:PUBLIC\Desktop")
+Get-ChildItem $dirs -Filter *.lnk -Recurse -ErrorAction SilentlyContinue | ForEach-Object {
+  $aumid = $shell.Namespace($_.DirectoryName).ParseName($_.Name).ExtendedProperty('System.AppUserModel.ID')
+  if ($aumid -eq $id) {
+    $target = $sh.CreateShortcut($_.FullName).TargetPath
+    if ($target -notlike '*OmniHarness.exe') { "冲突：$($_.FullName) -> $target" }
+  }
+}
+```
 
 

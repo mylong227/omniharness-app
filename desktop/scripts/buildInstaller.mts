@@ -7,16 +7,19 @@
  * 这条路与 `npm run dist` 的差别只有「应用载荷是现成的」；安装包本身仍由 electron-builder
  * 的 nsis 目标生成，所以 `installer/installer.nsh`、品牌 BMP、图标都与正式包同一套。
  *
- * 未做代码签名时加 `--config.win.signExecutable=false`：跳过签名（避免联网下载 winCodeSign），
- * 但保留 electron-builder 的图标/版本资源编辑（`signAndEditExecutable=false` 会把后者也一起关掉，
- * 旧写法 `-c.win.signAndEditExecutable=false` 还会被 CLI 当成配置文件路径而失败）。
+ * 签名由 `SigningConfig` 统一裁决（2026-11-29）：没配证书时自动加
+ * `--config.win.signExecutable=false`（跳过签名，避免联网下载 winCodeSign）——注意用
+ * `signExecutable: false` 而不是 `signAndEditExecutable: false`，后者会连图标/版本资源一起跳过，
+ * 旧写法 `-c.win.signAndEditExecutable=false` 还会被 CLI 当成配置文件路径而失败。
+ * 配了证书则改走签名覆盖参数，安装包与正式包同样带签名。
  */
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { InstallerArtifacts } from './lib/installerArtifacts.mts';
 import { PackagedPayloadCheck } from './lib/payloadCheck.mts';
+import { SigningConfig } from './lib/signingConfig.mts';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const prepackaged = join(root, 'release', 'win-unpacked');
@@ -52,6 +55,15 @@ if (!existsSync(cli)) {
   throw new Error(`找不到 electron-builder CLI：${cli}（先 npm install）`);
 }
 
+// 签名配置先裁决：没证书 → 跳过签名（离得开 winCodeSign 下载）；有证书 → 走签名覆盖参数。
+const signing = SigningConfig.fromEnv(process.env);
+const blocked = signing.blockedReason();
+if (blocked !== null) throw new Error(blocked);
+process.stdout.write(`${signing.summary()}\n`);
+const signingArgs = signing.isSigned()
+  ? signing.electronBuilderOverrides()
+  : ['--config.win.signExecutable=false'];
+
 const result = spawnSync(
   process.execPath,
   [
@@ -61,7 +73,7 @@ const result = spawnSync(
     '--x64',
     '--prepackaged',
     'release/win-unpacked',
-    '--config.win.signExecutable=false',
+    ...signingArgs,
     '--config',
     'electron-builder.yml',
   ],
@@ -71,15 +83,11 @@ if (result.error !== undefined || result.status !== 0) {
   throw new Error(`electron-builder 失败：${result.error?.message ?? `exit ${String(result.status)}`}`);
 }
 
-// 取 release/ 下最新的安装包（文件名带版本，不写死版本号）。
+// 取 release/ 下最新的安装包（文件名带版本，不写死版本号），并写 .sha256 旁车清单。
 const releaseDir = join(root, 'release');
-const setup = readdirSync(releaseDir)
-  .filter((name) => name.endsWith('.exe'))
-  .map((name) => join(releaseDir, name))
-  .sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0];
-if (setup === undefined) {
+const setup = InstallerArtifacts.newestInstaller(releaseDir);
+if (setup === null) {
   throw new Error('没有生成安装包：检查 electron-builder 输出');
 }
-const hash = createHash('sha256').update(readFileSync(setup)).digest('hex');
-writeFileSync(`${setup}.sha256`, `${hash}  ${basename(setup)}\n`, 'utf8');
-process.stdout.write(`✅ 安装包已生成：${setup}\n   SHA256: ${hash}\n`);
+const digest = InstallerArtifacts.writeSidecar(setup);
+process.stdout.write(`✅ 安装包已生成：${digest.setup}\n   SHA256: ${digest.sha256}\n`);

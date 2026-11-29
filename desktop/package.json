@@ -18,12 +18,14 @@
     "smoke": "node scripts/smoke.mts",
     "startup:report": "node scripts/startupReport.mts",
     "stage": "node scripts/stageHarness.mts",
-    "verify:package": "node scripts/verifyPackage.mts",
+    "verify:package": "node scripts/verifyPackage.mts && node scripts/verifySignature.mts",
     "installer": "node scripts/buildInstaller.mts",
     "manifest": "node scripts/releaseManifest.mts",
-    "pack": "npm run build && npm run stage && electron-builder --dir --config electron-builder.yml && npm run verify:package",
-    "dist": "npm run build && npm run stage && electron-builder --win --x64 --config electron-builder.yml && npm run verify:package",
-    "dist:ci": "npm run build && npm run stage && electron-builder --win --x64 --config electron-builder.yml --publish never && npm run verify:package"
+    "signing:plan": "node scripts/signPlan.mts",
+    "signing:check": "node scripts/verifySignature.mts --require",
+    "pack": "npm run build && npm run stage && node scripts/packArtifacts.mts --mode dir && npm run verify:package",
+    "dist": "npm run build && npm run stage && node scripts/packArtifacts.mts --mode nsis && npm run verify:package",
+    "dist:ci": "npm run build && npm run stage && node scripts/packArtifacts.mts --mode nsis --publish never && npm run verify:package"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
