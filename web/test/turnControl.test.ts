@@ -345,6 +345,7 @@ test('regenerate：服务端回退失败 ⇒ 不重发、不假装成功（toast
     {
       async refreshSessions() {},
       streamPhase() {},
+      hasRemoteBusy: () => false,
       viewAttachment: { attach: () => 0, epoch: () => 0, detached: false },
     } as unknown as SessionController,
   );
@@ -392,7 +393,7 @@ test('regenerate 无用户消息时仅轻提示、不发起请求', async () => 
   const ctrl = new ComposerController(
     host as unknown as AppHost,
     services as unknown as AppServices,
-    { async refreshSessions() {}, streamPhase() {} } as unknown as SessionController,
+    { async refreshSessions() {}, streamPhase() {}, hasRemoteBusy: () => false } as unknown as SessionController,
   );
   await ctrl.regenerate();
   assert.strictEqual(api.runTurnCalls.length, 0);
@@ -458,7 +459,7 @@ test('SessionController.appendTextDelta：回合结束后到达的迟到增量�
   // SessionController 经 highlight → deps 读 window（UMD 全局），故先种最小桩再动态加载。
   globalThis.window = globalThis.window ?? { React: { createElement: () => ({}) } };
   const { SessionController: SessionControllerClass } = await import('../src/ui/controllers/SessionController.ts');
-  const { host, state } = makeHost([], { busy: true });
+  const { host, state } = makeHost([], { busy: true, streamOwnedByView: true });
   const services = {
     api: {},
     toast: () => {},

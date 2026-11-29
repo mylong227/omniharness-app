@@ -105,6 +105,7 @@ function initialState(): AppState {
     profilesReloadKey: 0,
     graphRuns: {},
     busy: false,
+    streamOwnedByView: false,
     activeTool: null,
     toastState: { seq: 0, message: '', kind: 'info', visible: false },
     paletteOpen: false,

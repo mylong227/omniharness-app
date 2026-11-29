@@ -152,7 +152,21 @@ export interface AppState {
   memoryReloadKey: number;
   profilesReloadKey: number;
   graphRuns: Record<string, GraphRunState>;
+  /**
+   * 当前视图是否在生成（驱动输入区「运行中」、停止按钮、增量接收）。
+   *
+   * 2026-11-29 起是**视图口径**而非全局口径：别的会话在跑不再把这里置 true——并行回合各自
+   * 记账（见 `ComposerController.runs`），这里只回答「我这一屏的那个回合还在不在跑」。
+   */
   busy: boolean;
+  /**
+   * 流式增量是否归当前视图独享（并行会话改造，2026-11-29）。
+   *
+   * `thread.text_delta` / `thread.tool_input` 的载荷**不带 sessionId**（内核回调只有 text），
+   * 所以只在「全应用恰好一个回合在跑，且它属于当前视图」时才把增量写进流式缓冲；两个回合
+   * 重叠期间两者都丢弃（最终正文仍由回合结果/存档补齐），避免把别的会话的字混进来。
+   */
+  streamOwnedByView: boolean;
   activeTool: string | null;
   toastState: ToastState;
   paletteOpen: boolean;
@@ -334,6 +348,10 @@ export class AppController {
     // SessionController 在 refreshSessions 里解除 busy，这里接上队列续发（与本地回合
     // finally 的 drain 同一口径）。
     sessions.onRemoteBusyCleared = () => composer.queueDrain();
+    // 并行会话（2026-11-29）：远端在跑会话的逐字流式只在「本页面没有别的本地回合」时安全
+    // （增量不带 sessionId，多回合并存无法归属）。SessionController 打开会话时据此决定
+    // streamOwnedByView，避免两条回合的字混进同一张流式卡片。
+    sessions.localRunCount = () => composer.runningCount();
     const browser = new BrowserController(this.host, this.services);
     // 打开 HTML 时默认直接进网页预览（文件标签仍保留源码视图，点标签可切回）。
     const files = new FileController(this.host, this.services, (path) =>

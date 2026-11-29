@@ -22,6 +22,34 @@ import { desktopBridge, notifyDesktop } from '../../core/desktop/DesktopBridge.t
 import { ChatQueueController } from './ChatQueueController.ts';
 import type { ImageAttachment } from '../models/ChatMessageQueue.ts';
 
+/**
+ * 把「空会话」统一归一成 null。
+ *
+ * 为什么需要：路由 / 首屏初始化可能把 `currentThreadId` 写成空串（`''`），它**不是**会话 id。
+ * 若当成 id 用，新会话回合会被登记到 `''` 键上、`newRunKey` 又不置位 ⇒ 回合认领后
+ * `runForView()` 找不到在跑回合，把「正在生成」误判成「空闲」（2026-11-29 真机 e2e 回归：
+ * 插话模式并出了第二个回合）。
+ * @param value 状态里的会话 id（可能为 null / undefined / ''）
+ * @returns 归一后的会话 id；空值为 null
+ */
+function normalizeThreadId(value: string | null | undefined): string | null {
+  return value === undefined || value === null || value === '' ? null : value;
+}
+
+/** 一个在跑回合的登记项（并行会话：每个会话各一份，互不覆盖）。 */
+interface ComposerRun {
+  /** 登记键：会话 id；新会话尚未拿到 id 时用占位键（拿到后改键）。 */
+  key: string;
+  /** 该回合所属会话 id（新会话在服务端回执前为 null）。 */
+  threadId: string | null;
+  /** 发起时的视图代数（收尾时比对，判断这一回合还属不属于当前视图）。 */
+  readonly epoch: number;
+  /** 用户点过「停止」：本回合的成功/失败分支静默，按中断收口。 */
+  abortRequested: boolean;
+  /** 本回合的「已中止」系统提示是否已写过（stop 与收尾只写一次）。 */
+  abortNoted: boolean;
+}
+
 /** 输入框 / 发送控制器：单一职责，仅供 App 组合使用。 */
 export class ComposerController {
   /** 系统便签 id 序列（同毫秒多条时不互相撞，loadEarlier 的去重 Set 不会误吞）。 */
@@ -32,12 +60,18 @@ export class ComposerController {
   private readonly services: AppServices;
   /** 会话控制器（send 兜底分支需刷新会话列表；视图代数也经它取——见 SessionController.viewAttachment）。 */
   private readonly sessions: SessionController;
-  /** 用户主动点「停止」后本次 send 的拒绝按中断处理（写系统提示而非错误 toast）。 */
-  private abortRequested = false;
-  /** 是否有在飞回合（send 已发起、尚未收尾）；「停止」只对在飞回合有意义。 */
-  private inFlight = false;
-  /** 本回合的「已中止」系统提示是否已写过（stop 与 send 收尾二者只写一次）。 */
-  private abortNoted = false;
+  /**
+   * 在跑回合登记（并行会话，2026-11-29）：键 = 会话 id（新会话用占位键）。
+   *
+   * 为什么从一个 `inFlight` 布尔改成表：服务端 `activeTurns` 本来就是按会话记账的
+   * （`turns.run` 的单飞锁只锁同一 threadId），前端却把「任意会话在跑」当成「当前会话忙」，
+   * 于是新开会话的消息只能排队。改成表之后，收尾/停止/忙碌态都按会话判定，互不覆盖。
+   */
+  private readonly runs = new Map<string, ComposerRun>();
+  /** 当前视图里「新会话回合」的占位键（currentThreadId 仍为 null 时用它定位本视图的回合）。 */
+  private newRunKey: string | null = null;
+  /** 占位键自增序号。 */
+  private newRunSeq = 0;
   /** 队列模式协作件（队列真相 / 暂停态 / 聊天模式偏好，见 ChatQueueController）。 */
   private readonly queueController: ChatQueueController;
 
@@ -55,11 +89,11 @@ export class ComposerController {
       host: this.host,
       api: this.services.api.config,
       toast: (message, kind) => this.services.toast(message, kind),
-      // 在飞判定 = 本地回合 + 远端回合（打开在跑会话）。远端用 SessionController 的同步
-      // 登记字段（hasRemoteBusy），不读 state.busy——它经 React setState 异步提交，本地回合
-      // finally 里同步 drain 时读到的还是本回合刚要清掉的旧值，会把收尾续发永远挡住
-      // （2026-11-17 chatQueueE2e 实测回归；收尾续发由本地 finally / onRemoteBusyCleared 接力）。
-      isBusy: () => this.inFlight || this.sessions.hasRemoteBusy(),
+      // 在飞判定 = **当前视图**的本地回合 + 远端回合（打开在跑会话）。别的会话在跑不算：
+      // 这正是「新开会话可以并行」的判定点（2026-11-29）。远端仍用 SessionController 的
+      // 同步登记字段（hasRemoteBusy），不读 state.busy——它经 React setState 异步提交，
+      // 本地回合 finally 里同步 drain 时读到的还是本回合刚要清掉的旧值（2026-11-17 实测回归）。
+      isBusy: () => this.runForView() !== undefined || this.sessions.hasRemoteBusy(),
       // 续发复用同一个回合执行体（队列只决定"发哪一条"，不自己碰 RPC）。
       sendQueued: (message) => {
         void this.runRound(message.prompt, [...message.images], [...message.files]).catch(() => {
@@ -69,6 +103,57 @@ export class ComposerController {
     });
     // 一次绑定全部原型方法（这些方法都以裸引用传给输入区子组件）。见 MethodBinder。
     MethodBinder.bindAll(this);
+  }
+
+  /**
+   * 当前在本页面跑着的回合数（并行会话判定用）。
+   * @returns 在跑回合数
+   */
+  public runningCount(): number {
+    return this.runs.size;
+  }
+
+  /**
+   * 取当前视图正在跑的回合。
+   *
+   * 兜底情形（2026-11-29 实机回归）：新会话发出后、`turns.run` 回执到达前，服务端推来的
+   * `thread.event` 会带 sessionId 让前端**提前认领**会话 id（`currentThreadId` 由 null 变成
+   * 'sess_x'）。此时回合仍登记在占位键上，若只按 id 查就会把「正在生成」判成「空闲」——
+   * 插话会被误判成新回合、发送也会并出第二个回合。占位回合在飞时按占位键回落。
+   * @returns 回合登记项；当前视图空闲为 undefined。
+   */
+  private runForView(): ComposerRun | undefined {
+    const threadId = normalizeThreadId(this.host.getState().currentThreadId);
+    if (threadId !== null) {
+      const byThreadId = this.runs.get(threadId);
+      if (byThreadId !== undefined) return byThreadId;
+    }
+    if (this.newRunKey === null) return undefined;
+    return this.runs.get(this.newRunKey);
+  }
+
+  /**
+   * 把「忙碌态」与「流式归属」同步进 App 状态（唯一的写入点，避免多处各改一半）。
+   *
+   * - `busy`：当前视图那个回合在不在跑（别的会话在跑不算）；
+   * - `streamOwnedByView`：全应用恰好一个回合在跑且属于当前视图——此时增量才写进流式缓冲。
+   *   两个回合重叠时增量无法归属（载荷不带 sessionId），一律丢弃；最终正文由回合结果补齐。
+   * @returns 无
+   */
+  private syncRunState(): void {
+    const viewRun = this.runForView();
+    const only = this.runs.size === 1 ? [...this.runs.values()][0] : undefined;
+    const remoteBusy = this.sessions.hasRemoteBusy();
+    // 0 个本地回合时，增量只可能来自「打开的在跑会话」（远端回合）；有 1 个且是当前视图的，
+    // 增量就是它的。其余情形（≥2 个回合、或唯一回合在别的会话）一律不可归属。
+    const ownedByView =
+      this.runs.size === 0
+        ? remoteBusy
+        : only !== undefined && viewRun !== undefined && only.key === viewRun.key;
+    this.host.patch({
+      busy: viewRun !== undefined || remoteBusy,
+      streamOwnedByView: ownedByView,
+    });
   }
 
   /**
@@ -135,12 +220,11 @@ export class ComposerController {
     images: ImageAttachment[],
     files: FileAttachment[],
   ): Promise<void> {
-    const state = this.host.getState();
-    // busy 覆盖两种在跑：本页面的 runRound（inFlight）与打开「正在运行」会话时的远端回合。
-    // 远端回合同样要按模式分流（插话 / 队列），否则会并出第二个回合（2026-11-17 全面 review）。
-    if (this.inFlight || state.busy) {
+    // busy 覆盖两种在跑：**当前视图**的本地回合与打开「正在运行」会话时的远端回合。
+    // 别的会话在跑不在判定内——新开会话可以并行（2026-11-29，见 runs 字段注释）。
+    if (this.runForView() !== undefined || this.sessions.hasRemoteBusy()) {
       // 在跑回合里再发：按设置的模式处理（此前一律退化为 steering，队列模式无入口）。
-      if (state.chatMode === 'steer') {
+      if (this.host.getState().chatMode === 'steer') {
         await this.interject(prompt, images, files);
         return;
       }
@@ -172,7 +256,9 @@ export class ComposerController {
     images: ImageAttachment[],
     files: FileAttachment[],
   ): Promise<void> {
-    const currentThreadId = this.host.getState().currentThreadId;
+    // 空串不是会话 id（见 normalizeThreadId）：新会话必须走占位键，否则回合登记挂到 '' 上，
+    // 事件认领会话 id 之后就找不到这个回合了。
+    const currentThreadId = normalizeThreadId(this.host.getState().currentThreadId);
     const params: {
       threadId?: string;
       prompt: string;
@@ -181,40 +267,60 @@ export class ComposerController {
     } = currentThreadId ? { threadId: currentThreadId, prompt } : { prompt };
     if (images.length > 0) params.images = images;
     if (files.length > 0) params.files = files;
-    // 回合进行中不得再起一轮：并发会让 `streamPhase('open')` 丢掉上一回合未刷出的流式文本，
-    // 且单布尔 `inFlight` 被覆盖 ⇒ 之后「停止」指向错误的回合。所有入口都经这里兜底。
-    if (this.inFlight) {
+    // 同一会话不得并出第二个回合（服务端也会以 session_running 拒绝）：并发的两个回合会
+    // 各自 hydrate、回合末互相覆盖写。别的会话在跑不算——那正是并行要放行的情形。
+    if (this.runForView() !== undefined) {
       this.services.toast(t('正在生成，请稍候再发送'), 'info');
       this.queueController.enqueue(prompt, images, files, true);
       return;
     }
-    this.inFlight = true;
-    this.abortRequested = false;
-    this.abortNoted = false;
+    // 登记本回合：键 = 会话 id；新会话用占位键（拿到服务端 id 后会改键）。
+    const key = currentThreadId ?? `new#${String((this.newRunSeq += 1))}`;
+    if (currentThreadId === null) this.newRunKey = key;
     // 记下"这一回合属于哪个视图"：用户若在回合进行中点「+ 新建」或切走，代数会变，
     // 收尾就不得把旧会话拽回视图（真机实测："新建会话无反应"就是这个原因）。
     // 视图状态对象归 SessionController 所有（摘 / 挂同源，避免两处各改一半），这里只借代数比对。
     const epoch = this.sessions.viewAttachment.attach();
+    const run: ComposerRun = {
+      key,
+      threadId: currentThreadId,
+      epoch,
+      abortRequested: false,
+      abortNoted: false,
+    };
+    this.runs.set(key, run);
     // 新回合：开一份干净的流式缓冲（上一个回合的残留在 flushStream/discard 时已释放）。
-    this.sessions.streamPhase('open');
-    this.host.patch({ busy: true, activeTool: null, streamText: '', finalizedStreamText: '' });
+    // 只在没有别的回合在跑时清空/开缓冲：并行时清空会把另一个会话正在展示的正文抹掉。
+    if (this.runs.size === 1) {
+      this.sessions.streamPhase('open');
+      this.host.patch({ streamText: '', finalizedStreamText: '' });
+    }
+    this.syncRunState();
+    this.host.patch({ activeTool: null });
     void desktopBridge()?.setProgress?.(2);
     try {
       const res = await this.services.api.threads.runTurn(params);
+      // 服务端给新会话分配了 id：把登记改到真实 id 上，收尾/停止/忙碌态才对得上。
+      if (run.threadId === null && res.threadId) {
+        run.threadId = res.threadId;
+        if (this.newRunKey === run.key) this.newRunKey = null;
+        this.runs.delete(run.key);
+        run.key = res.threadId;
+        this.runs.set(run.key, run);
+        // 改键后视图键变成真实 id，重新同步一次忙碌态（否则收尾前会闪一下「空闲」）。
+        this.syncRunState();
+      }
       // 用户已中止：即使后端以正常响应收尾（取消在飞请求后的回落），也不再补最终文本，
       // 统一走 finally 的中止收口，避免「停了又冒出一条回复」。
-      if (this.abortRequested) return;
-      // 视图在这一回合期间被换掉（按了「新建」/ 切了别的会话）：**只收干净忙碌态**，
-      // 内容（currentThreadId / 会话列表 / hash / 最终文本）一律不写——那属于用户已经离开的视图。
-      if (this.sessions.viewAttachment.epoch() !== epoch) {
-        this.host.patch({ busy: false, streamText: '', finalizedStreamText: '' });
-        return;
-      }
+      if (run.abortRequested) return;
+      // 视图在这一回合期间被换掉（按了「新建」/ 切了别的会话）：内容（currentThreadId /
+      // 会话列表 / hash / 最终文本）一律不写——那属于用户已经离开的视图。
+      if (this.sessions.viewAttachment.epoch() !== run.epoch) return;
       this.applySuccess(res, prompt, files);
     } catch (e) {
       // 用户主动中断已由 stop() 即时收口（含「已中止」提示），此处不再重复报错。
       // 视图已换掉时也不写错误提示：那条报错属于用户已离开的回合，写进去只会让新视图莫名多出一条 system 事件。
-      if (!this.abortRequested && this.sessions.viewAttachment.epoch() === epoch) {
+      if (!run.abortRequested && this.sessions.viewAttachment.epoch() === run.epoch) {
         const msg = (e as Error).message || t('未知错误');
         // 错误不再弹窗阻断，而是写进对话流作为 system 提示 + toast，页面保持可用。
         this.services.toast(t('运行失败：{msg}', { msg }), 'err');
@@ -223,14 +329,18 @@ export class ComposerController {
         }));
       }
     } finally {
-      const aborted = this.abortRequested;
-      this.inFlight = false;
-      this.abortRequested = false;
-      // 无论正常结束、失败还是中止，都在此清掉忙碌 / 流式残留（中止时补写一次系统提示）。
-      this.settleRound(aborted);
-      this.abortNoted = false;
-      // 队列模式：本回合结束后立刻续发下一条（暂停态 / 别的会话的项不发）。
-      this.queueController.drain();
+      const aborted = run.abortRequested;
+      this.runs.delete(run.key);
+      if (run.threadId !== null) this.runs.delete(run.threadId);
+      if (this.newRunKey === run.key) this.newRunKey = null;
+      // 无论正常结束、失败还是中止，都在此重算忙碌态（并行：别的会话在跑时本视图仍可能是空闲）。
+      // 只收口**当前视图**那一回合：后台会话收尾不得把正在看的会话的清成空闲。
+      const ownsView = this.sessions.viewAttachment.epoch() === run.epoch;
+      this.syncRunState();
+      if (ownsView) this.settleView(aborted, run);
+      // 队列模式：本回合结束后立刻续发下一条（暂停态 / 别的会话的项不发；
+      // 只在收口的是当前视图时续发，后台会话结束不替当前视图开跑）。
+      if (ownsView) this.queueController.drain();
     }
   }
 
@@ -276,7 +386,8 @@ export class ComposerController {
     if (result.ok && result.action === 'interrupted') {
       // 服务端已取消当前回合：收尾按「用户中断」处理（写系统提示、不报错误），
       // 本条内容插到队首，等 runRound 的 finally 续发成新任务。
-      this.abortRequested = true;
+      const run = this.runForView();
+      if (run !== undefined) run.abortRequested = true;
       this.queueController.enqueue(prompt, images, files, true);
       this.services.toast(t('检测到新任务，已中断当前任务并转入新任务'), 'info');
       return;
@@ -325,26 +436,33 @@ export class ComposerController {
    * @returns 无返回值。
    */
   public stop(): void {
-    if (this.abortRequested) return;
     const threadId = this.host.getState().currentThreadId;
-    if (!this.inFlight) {
+    const viewRun = this.runForView();
+    if (viewRun === undefined) {
       // 打开「正在运行」的会话（loadThread 置 busy）时，跑着的回合不是本页面发起的：没有本地
       // runRound 可收口，但不能就此吞掉停止——降级为「立即收口本地 UI + 通知后端取消」，
       // 否则停止按钮点了没反应、发送还会并出第二个回合（2026-11-17 全面 review）。
-      if (!this.host.getState().busy) return;
+      if (!this.sessions.hasRemoteBusy()) return;
       // 登记先清：否则随后的本地回合会被远端收尾检测误伤（busy 被清 ⇒ 增量被丢弃）。
       this.sessions.clearRemoteBusy();
       this.queueController.pauseIfPending(threadId);
-      this.settleRound(true);
+      this.host.patch({ busy: false, streamOwnedByView: false });
+      this.settleView(true, null);
       void this.services.api.threads.abortTurn(threadId ?? undefined).catch(() => {});
       return;
     }
+    if (viewRun.abortRequested) return;
     // 「停止」要停的是**这一串**：队列里还有待发项时一并暂停，避免回合收尾时自动续发，
     // 让用户看到「刚停下又自己跑起来」。恢复入口在队列坞（继续）。
     // abortRequested 必须置位：runRound 的成功/失败分支据此静默，迟到收尾不再补正文或报错。
-    this.abortRequested = true;
+    // 只停**当前视图**这一回合：并行会话里别的回合不受影响（服务端 abortTurn 带 threadId）。
+    viewRun.abortRequested = true;
     this.queueController.pauseIfPending(threadId);
-    this.settleRound(true);
+    // 立即从登记表摘除：停止按钮要马上变回「发送」，不能等 RPC 往返收尾。
+    this.runs.delete(viewRun.key);
+    if (this.newRunKey === viewRun.key) this.newRunKey = null;
+    this.syncRunState();
+    this.settleView(true, viewRun);
     // 带上当前 threadId：服务端允许多回合并行，不带 id 会退化成「取消全部在跑回合」
     // （2026-09-22 修：此前不带 id，并发会话下会误停别的会话）。
     void this.services.api
@@ -362,21 +480,23 @@ export class ComposerController {
   }
 
   /**
-   * 回合收尾：清掉忙碌态与流式残留，中止时补写一条系统提示（幂等，stop 与 send 收尾共用）。
+   * 回合收尾的**视图面**：定稿半截正文、清活动工具/实时输入，中止时补写一条系统提示
+   * （幂等，stop 与 finally 共用）。忙碌态不在这里写——它由 {@link syncRunState} 按登记表算。
    * @param aborted 本次收尾是否因用户中止
+   * @param run 收口的回合（null = 远端回合的降级收口）
    * @returns 无
    */
-  private settleRound(aborted: boolean): void {
+  private settleView(aborted: boolean, run: ComposerRun | null): void {
     // 先收尾流式节流器：把缓冲区里最后一段增量刷进 streamText，再释放（否则最后一段会丢，
     // 且「停止」之后迟到增量可能重新点亮流式卡片）。必须在下面的 patch 之前调用——那个 patch
     // 会读 s.streamText 把它定稿。
     this.sessions.streamPhase('flush');
-    if (aborted && !this.abortNoted) {
-      this.abortNoted = true;
+    const alreadyNoted = run !== null && run.abortNoted;
+    if (aborted && !alreadyNoted) {
+      if (run !== null) run.abortNoted = true;
       this.host.patch((s) => ({ events: [...s.events, this.systemNote(t('已中止（用户中断）。'))] }));
     }
     this.host.patch((s) => ({
-      busy: false,
       activeTool: null,
       liveInputs: [],
       // 已流出的半截正文收口为「已定稿」（避免它再被当成流式内容重播），并清空流式缓冲。
@@ -398,7 +518,7 @@ export class ComposerController {
    * @returns 异步完成
    */
   public async regenerate(): Promise<void> {
-    if (this.inFlight || this.host.getState().busy) {
+    if (this.runForView() !== undefined || this.sessions.hasRemoteBusy()) {
       this.services.toast(t('正在生成，请先停止后再重生成'), 'info');
       return;
     }

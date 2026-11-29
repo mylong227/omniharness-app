@@ -61,6 +61,13 @@ export class SessionController {
   private readonly runningSeen = new Set<string>();
   /** 远端回合（打开在跑会话）收尾后的联动钩子：组合根接 `ComposerController.queueDrain`。 */
   public onRemoteBusyCleared: (() => void) | null = null;
+  /**
+   * 本页面本地在跑回合数（组合根接 `ComposerController.runningCount`）。
+   *
+   * 用途：打开「正在运行」的会话时，只有**没有任何本地回合**在跑，逐字增量才可归属到这条
+   * 远端回合；否则并行重叠、无法归属（2026-11-29 并行会话改造）。
+   */
+  public localRunCount: (() => number) | null = null;
 
   /**
    * 清除远端忙碌登记（降级停止用）：登记不清的话，用户随后自己开的本地回合会被
@@ -171,8 +178,11 @@ export class SessionController {
   public appendTextDelta(params: Record<string, unknown>): void {
     // 已摘视图：迟到增量属于上一回合，连缓冲都不该进（见 ViewAttachment）。
     if (this.viewAttachment.detached) return;
-    if (!this.host.getState().busy) {
-      // 非忙碌态：顺手丢弃缓冲，让此后任何迟到增量连缓冲都进不去（与既有 busy 护栏同向叠加）。
+    // 增量是否可归属到当前视图：并行会话下两个回合重叠时**无法**归属（载荷不带 sessionId，
+    // 内核回调只有 text），此时一律丢弃——宁可这一屏不逐字、也不能把别的会话的字混进来。
+    // 最终正文由回合结果（applySuccess / thread.event）补齐，不会丢内容。
+    if (!this.host.getState().busy || !this.host.getState().streamOwnedByView) {
+      // 非忙碌 / 不可归属：顺手丢弃缓冲，让此后任何迟到增量连缓冲都进不去。
       this.stream.discard();
       return;
     }
@@ -201,6 +211,8 @@ export class SessionController {
    */
   public updateToolInput(params: Record<string, unknown>): void {
     if (this.viewAttachment.detached) return;
+    // 工具增量同理：不可归属时不往当前视图里塞半张卡（并行重叠期）。
+    if (!this.host.getState().streamOwnedByView) return;
     this.host.patch((s) => ({ liveInputs: this.services.reducers.mergeToolInput(s.liveInputs, params) }));
   }
 
@@ -336,6 +348,9 @@ export class SessionController {
           results[callId] = this.services.reducers.mergeToolResult({}, callId, ev.payload || {})[callId]!;
         }
       }
+      // 这条会话是否在跑：取自最近一次 sessions.list 的真实运行态
+      // （服务端以 activeTurns 维护，非猜测）。
+      const remoteRunning = this.host.getState().sessions.find((x) => x.id === id)?.running === true;
       this.host.patch({
         currentThreadId: id,
         events: items,
@@ -345,17 +360,18 @@ export class SessionController {
         finalizedStreamText: '',
         // 打开「正在运行」的会话必须进 busy（2026-11-06 审计 P2）：此前无条件 busy:false ⇒
         // 打开在跑会话时 thread.text_delta 全部被 appendTextDelta 丢弃（!busy 才接收），
-        // 用户看到的是静止的旧历史 + 无停止按钮，直到下一回合开始。running 取自最近一次
-        // sessions.list 的真实运行态（服务端以 activeTurns 维护，非猜测）。
-        busy: this.host.getState().sessions.find((x) => x.id === id)?.running === true,
+        // 用户看到的是静止的旧历史 + 无停止按钮，直到下一回合开始。
+        busy: remoteRunning,
+        // 逐字增量可归属的条件：这条远端回合是唯一在跑的回合（本页面没有别的本地回合）。
+        streamOwnedByView: remoteRunning && (this.localRunCount?.() ?? 0) === 0,
         activeTool: null,
         historyHasMore: r.hasMore === true,
         oldestEventId: items[0]?.id ?? null,
         historyLoading: false,
       });
-      // 记录「busy 来自远端回合」的线程：busy=false（打开的是空闲会话）时也要清掉旧记录，
+      // 记录「busy 来自远端回合」的线程：打开空闲会话时也要清掉旧记录，
       // 否则上一线程的收尾检测会误伤当前视图。
-      this.remoteBusyThread = this.host.getState().busy ? id : null;
+      this.remoteBusyThread = remoteRunning ? id : null;
       // #OBS-12：busy / activeTool 已在上面同一笔 patch 里复位；这里克隆 sessions 数组强制
       // 会话行重渲染，让刚加载会话的运行态徽标与行菜单立刻对齐（成本一次渲染，可接受）。
       this.host.patch((s) => ({ sessions: s.sessions.map((x) => x) }));

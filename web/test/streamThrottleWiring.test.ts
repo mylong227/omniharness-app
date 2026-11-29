@@ -24,6 +24,8 @@ function makeHost(initial: Record<string, unknown> = {}) {
     liveInputs: [],
     activeTool: null,
     busy: true,
+    // 2026-11-29 并行会话：增量可归属当前视图才会被接收（载荷不带 sessionId）。
+    streamOwnedByView: true,
     ...initial,
   };
   const host = {

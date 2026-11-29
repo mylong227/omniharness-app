@@ -54,6 +54,8 @@ interface ApiStub {
  */
 function makeController(mode: 'queue' | 'steer') {
   const toasts: string[] = [];
+  /** 远端忙碌登记（SessionController.remoteBusyThread 的桩）。 */
+  const remoteBusy = { value: false };
   const state: Record<string, unknown> = {
     events: [],
     currentThreadId: 't1',
@@ -123,8 +125,10 @@ function makeController(mode: 'queue' | 'steer') {
     async refreshSessions() {},
     clearRemoteBusy() {},
     // 队列在飞判定读的远端登记（isBusy 依赖）；桩缺了它 drain 会 TypeError。
+    // 2026-11-29 并行会话：远端忙碌的**唯一真源**是这个同步字段（`state.busy` 只是渲染态，
+    // 且别的会话在跑不再让当前视图 busy），测试可直接翻转它来模拟 loadThread 的登记。
     hasRemoteBusy() {
-      return false;
+      return remoteBusy.value;
     },
     streamPhase() {},
     viewAttachment: { attach: () => 0, epoch: () => 0, detached: false },
@@ -135,7 +139,7 @@ function makeController(mode: 'queue' | 'steer') {
     services as unknown as AppServices,
     sessions as unknown as SessionController,
   );
-  return { state, ctrl, api, toasts, host };
+  return { state, ctrl, api, toasts, host, remoteBusy };
 }
 
 test('队列模式：回合中发送只入队，收尾后按 FIFO 依次发送（含附件）', async () => {
@@ -274,8 +278,9 @@ test('聊天模式切换：写状态并落盘到用户级配置', () => {
 });
 
 test('远端回合（打开在跑会话）：send() 分流不并发开跑；stop() 降级收口', async () => {
-  const { state, ctrl, api } = makeController('queue');
-  // loadThread 打开「正在运行」的会话写入的远端忙碌：inFlight=false、busy=true。
+  const { state, ctrl, api, remoteBusy } = makeController('queue');
+  // loadThread 打开「正在运行」的会话：登记远端忙碌（同步字段）+ 渲染态 busy。
+  remoteBusy.value = true;
   state.busy = true;
   const aborts: unknown[] = [];
   api.threads.abortTurn = (id?: unknown) => {
@@ -289,6 +294,7 @@ test('远端回合（打开在跑会话）：send() 分流不并发开跑；stop
   assert.strictEqual((state.queuedMessages as unknown[]).length, 1, '队列模式应入队等待');
 
   // 远端收尾（SessionController 解除 busy 后接 queueDrain）：队列自动续发。
+  remoteBusy.value = false;
   state.busy = false;
   ctrl.queueDrain();
   await flush();
@@ -298,6 +304,7 @@ test('远端回合（打开在跑会话）：send() 分流不并发开跑；stop
 
   // 降级停止：再次远端忙碌（无本地 runRound），stop() 必须收口 UI 并通知后端取消
   // （旧实现在 !inFlight 时直接 return——停止按钮点了没反应）。
+  remoteBusy.value = true;
   state.busy = true;
   ctrl.stop();
   await flush();
@@ -307,7 +314,8 @@ test('远端回合（打开在跑会话）：send() 分流不并发开跑；stop
 });
 
 test('远端回合（插话模式）：send() 走 turns.interject 并入远端回合，不并发开跑', async () => {
-  const { state, ctrl, api } = makeController('steer');
+  const { state, ctrl, api, remoteBusy } = makeController('steer');
+  remoteBusy.value = true;
   state.busy = true;
   await ctrl.send('补充一句', [], []);
   assert.strictEqual(api.interjectCalls.length, 1, '插话模式并入当前（远端）回合');
