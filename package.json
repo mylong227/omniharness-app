@@ -1,6 +1,6 @@
 {
   "name": "@omniharness/app",
-  "version": "0.6.0-alpha.2",
+  "version": "0.6.0-alpha.3",
   "private": true,
   "description": "OmniHarness 独立应用：React 工作台（web/）+ Electron 桌面端（desktop/）+ 后端宿主（src/）",
   "type": "module",

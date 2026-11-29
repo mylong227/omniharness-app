@@ -5,7 +5,34 @@
 
 ## [Unreleased]
 
+## [0.6.0-alpha.3] - 2026-11-29
+
 ### Changed（变更）
+- **代码签名流水线 + SmartScreen 现状收口（2026-11-29，用户口径「去解决证书问题」）**：
+  `npm run desktop:dist` 不再静默产出未签名包。签名配置收成单源
+  `desktop/scripts/lib/signingConfig.mts`（`none` / `pfx` / `store`（USB token·云 HSM）/
+  `azure`（Microsoft Artifact Signing）四模式；缺字段点名变量、多套凭据要求显式模式），
+  `OMNI_SIGNING_REQUIRED=1` 时在**出包前**阻断「要求签名却无证书」。新增
+  `npm run desktop:signing:plan`（只看计划）与 `npm run desktop:signing:check`
+  （`Status=Valid` + RFC3161 时间戳 + 发布者一致的硬门禁）；`verify:package` 末尾自动跑报告
+  模式核验；`RELEASE_MANIFEST.json` 改记真实签名事实（取不到写 `null`，不再硬编码
+  `signed:false`）。实测当前产物：应用 exe / 内核 `omni-cli.exe` / 安装包三项 `NotSigned`，
+  侧车 `node.exe` 由 OpenJS Foundation 签名；证书到手后的成功路径待实跑回填（账实见文档）。
+  路线、成本、CI secrets 与「EV 即时信誉已被微软取消、信誉按下载量累积」见
+  [docs/RELEASE-SIGNING.md](docs/RELEASE-SIGNING.md)；`app-update.yml` 在签名后带
+  `publisherName`，更新包校验发布者一致。桌面判据 44→55（签名配置解析 6 条 + Authenticode
+  采样解析 1 条 + 签名三态判定 3 条 + AUMID 解析 1 条）；`desktop:test` 的临时目录改走可写暂存根（受限沙箱里
+  `os.tmpdir()` 不可写会让整批判据误红）。安装包 `.sha256` 旁车清单收成单源
+  `lib/installerArtifacts.mts`（`dist` / `dist:ci` 现在也写；`npm run installer` 复用），
+  清单的 `sha256ManifestMatches` 改为三态（没有旁车清单 = 未知，不再把「缺失」写成「不匹配」）。
+  「已签名但证书链不受信」（自签名/测试证书）判为独立三态 `untrusted`——不当「未签名」、
+  也不当「签好了」；免费路线（自签名测试证书脚本 / SignPath Foundation / Microsoft Store
+  签名）见文档 §6.5。新增 `desktop/scripts/makeTestSigningCert.ps1`：用 .NET `CertificateRequest`
+  在进程内生成密钥并导出 PFX/CER（本机 `New-SelfSignedCertificate` 走 CertEnroll COM 会
+  `NTE_PERM`），已用它给应用 exe / `omni-cli.exe` / 安装包签过一轮（带 RFC3161 时间戳，
+  链不受信，符合自签名预期）。**最终发布产物按未签名打包**（没有免费公信证书，就不拿自签名
+  冒充正式签名）：`release/` 恢复未签名，`verify:package` 继续打印三项 `NotSigned` 与
+  SmartScreen 提示；签名链路保留，证书到位后设环境变量重跑 `desktop:dist` 即整包签名。
 - **内核 vendored 升级 alpha.55 → alpha.56（2026-11-29，R36 收口）**：内核仓把 UTF-16 码元口径
   工具 `cmp_utf16` / `utf16_len` / `utf16_prefix` 收进共享 `TextUtf16`（`FsScan.rs` 单一来源），
   并重编译 `win32-x64` 原生两件产物；行为零变更。`vendor/omniharness-kernel-0.1.0-alpha.56.tgz`
@@ -13,6 +40,21 @@
   （288 源文件 / 51 处包导入 / 原生内核实载）。本版为应用仓本地 vendored 包，未发布 npm。
 
 ### Added（新增）
+- **并行会话：其他会话在跑时，新会话立即开跑（2026-11-29，用户截图「新开会话只进队列」）**：
+  服务端本来就按会话记账（`turns.run` 的单飞锁只锁同一 threadId，`activeTurns` 是集合，
+  侧栏也有「运行中」与「N 个会话在跑」），卡住的是输入区——它把「任意会话在跑」当成
+  「当前会话忙」，于是新会话的消息只能入队。现在 `ComposerController` 把单个 `inFlight`
+  布尔换成**按会话记账的登记表**：发送/停止/收尾/忙碌态都只看「当前视图这一回合」，
+  别的会话在跑时新会话直接开跑，同一会话仍按聊天模式串行（排队 / 插话）以防并出第二个回合。
+  `thread.text_delta` / `thread.tool_input` 的载荷不带 sessionId（内核回调只有 text），
+  所以两个回合重叠期间**不逐字**（`streamOwnedByView=false`，最终正文由回合结果补齐），
+  单回合时照旧逐字；后台会话收尾不再清掉当前视图的忙碌态，停止只停当前视图那一个。
+  另修两处只有真机才暴露的坑：`currentThreadId` 是**空串**时（路由/首屏初始化）曾被当成会话 id，
+  新会话回合登记到 `''` 键上、事件认领 id 后就找不到在跑回合 ⇒ 插话并出第二个回合
+  （`normalizeThreadId` 归一空值）；事件比 `turns.run` 回执先认领会话 id 时，`runForView()`
+  回落到占位键，避免把「正在生成」误判成「空闲」。判据见 `web/test/sessionParallel.test.ts`
+  （5 条：并行开跑 / 后台收尾不误伤 / 停止只停本视图 / 同会话仍串行 / 事件提前认领）；
+  `chatQueueE2e` 的队列与插话两条真机判据复跑通过。
 - **侧栏项目卡右键菜单 + 移除项目**（2026-11-28，用户口径「侧栏项目能删掉」）：
   · RPC 面新增 `workspace.remove`（117→118 方法）：只把路径从项目列表移除并落盘用户级
     `omniharness.json`——**不删文件、不动会话存档**；目录已被外部删除的项目同样能移除
@@ -54,6 +96,16 @@
     清掉已退役 `design/` 台账的相对链接与代码注释引用。
 
 ### Fixed（修复）
+- **任务栏图标显示成 Electron 原子（2026-11-29，用户截图「任务栏显示图标不是 logo icon」）**：
+  产品图标资源本身没问题（`OmniHarness.exe` 内嵌 16–256 每档 Ω，实测提取一致）。根因是
+  **AUMID 冲突**：Windows 按 AppUserModelID 找同 AUMID 的开始菜单快捷方式取任务栏图标，而
+  本机残留着测试期建的 `Electron.lnk`（target = `node_modules\electron\dist\electron.exe`，
+  图标是 Electron 默认原子）且与本产品**共用** `com.mylong227.omniharness` ⇒ 任务栏取到了它。
+  处置：删掉冲突快捷方式（备份在 `.tmp/removed-shortcuts/`），刷新图标缓存后只剩
+  `OmniHarness.lnk`（图标 = exe,0 = Ω）。加固：开发态改用独立 AUMID
+  `com.mylong227.omniharness.dev`（[`desktop/src/main/app/AppUserModel.ts`](desktop/src/main/app/AppUserModel.ts)，
+  判据钉住；产品态 AUMID 不变），desktop README §10.1 补了一条「按 AUMID 扫冲突快捷方式」的
+  PowerShell 排查脚本。
 - **清上一轮遗留测试红（2026-11-28 / 11-29）**：
   · `systemNoteCard` 的压缩游标标题断言用了 U+2714 `✔`，实现与 en 词条都是 U+2713 `✓`——
     对齐到实现字符（文案未变，只修断言）。
