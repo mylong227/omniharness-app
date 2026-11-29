@@ -11,6 +11,7 @@ import { harnessEntry, logDir, modelDir, nodeBinary, runDir, vectorDir } from '.
 import { parseLaunchArgs } from './lib/args.ts';
 import { loadDesktopConfig, type DesktopConfig } from './config.ts';
 import { DesktopDialogs } from './app/DesktopDialogs.ts';
+import { resolveAppUserModelId } from './app/AppUserModel.ts';
 import { DeepLinkRouter } from './app/DeepLinkRouter.ts';
 import { HarnessRestartPolicy } from './app/HarnessRestartPolicy.ts';
 import { HarnessStartFailure } from './app/HarnessStartFailure.ts';
@@ -153,7 +154,9 @@ function quickCapture(): void {
 
 /** 启动应用。 */
 function run(): void {
-  app.setAppUserModelId(config.app.appId);
+  // 开发态用 `.dev` AUMID：与已安装产品分开分组，避免 dev 的 electron.exe 窗口按同 AUMID
+  // 认领产品快捷方式（或反之）导致任务栏图标错成 Electron 图标（2026-11-29 实测）。
+  app.setAppUserModelId(resolveAppUserModelId(config.app.appId, app.isPackaged));
   if (process.env['OMNI_SMOKE'] === '1') {
     // 冒烟超时闸：默认 90s 内没跑到结论（侧车起不来 / UI 挂了）⇒ 退出码 2，绝不吊死调用方。
     // `OMNI_SMOKE_TIMEOUT_MS` 供 CI / 慢机器放宽：首次冷启动要下载 Electron 运行时，90s 会踩线。
