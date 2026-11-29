@@ -1,11 +1,16 @@
 # 本仓与内核（`@omniharness/kernel`）的契约
 
-> 实测日期 2026-11-27（alpha.48 对齐批次）。**结论**：应用消费 vendored `@omniharness/kernel@0.1.0-alpha.48`，
+> 实测日期 2026-11-29（alpha.56 对齐批次）。**结论**：应用消费 vendored `@omniharness/kernel@0.1.0-alpha.56`，
 > 全部内核导入收敛于 **`src/host/kernel/` 分域对接面**（20 个**自动生成**的域文件，
 > `npm run kernel:check` 第 7 条强制单点、第 8 条拒绝生成物漂移、第 9 条拒绝「已承诺能力的同名副本」）；
 > 内核切片清掉、app 仍需要的能力收留于 **`src/host/extensions/`**（app 自有扩展层，原 `kernel-compat/`，
 > M27 兼容层清零后更名；归属契约见[其 README](../src/host/extensions/README.md)）。
 > 后端 RPC 面由 **21 个域模块声明式注册**（118 方法，parity 快照钉住）。
+>
+> **2026-11-29 内核同步（alpha.55 → alpha.56，R36 收口）**：`cmp_utf16` / `utf16_len` /
+> `utf16_prefix` 从 `FsScan.rs` 收进共享 `TextUtf16`（R36 三处使用与后续镜像 JS 字符串语义的
+> 模块复用同一实现）；行为零变更，仅重编译原生 `win32-x64` 两件产物。本版为应用仓 vendored
+> 用的本地包（未发布 npm）；应用 `kernel:check` 九条绿（288 源文件 / 51 处包导入 / 原生内核实载）。
 >
 > **2026-11-27 内核同步（alpha.47 → alpha.48，启动不再被模型配置卡死）**：`ModelRouterEntryConfig`
 > 新增 `provider` / `baseUrl` / `apiKey` / `apiKeyEnv`（端点 `baseUrl` > 厂商预设 > 适配器兜底；

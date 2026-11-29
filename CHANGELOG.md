@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+### Changed（变更）
+- **内核 vendored 升级 alpha.55 → alpha.56（2026-11-29，R36 收口）**：内核仓把 UTF-16 码元口径
+  工具 `cmp_utf16` / `utf16_len` / `utf16_prefix` 收进共享 `TextUtf16`（`FsScan.rs` 单一来源），
+  并重编译 `win32-x64` 原生两件产物；行为零变更。`vendor/omniharness-kernel-0.1.0-alpha.56.tgz`
+  （5.96 MiB）与 `package-lock.json` integrity 同步，`kernel:check` 九条绿
+  （288 源文件 / 51 处包导入 / 原生内核实载）。本版为应用仓本地 vendored 包，未发布 npm。
+
 ### Added（新增）
 - **侧栏项目卡右键菜单 + 移除项目**（2026-11-28，用户口径「侧栏项目能删掉」）：
   · RPC 面新增 `workspace.remove`（117→118 方法）：只把路径从项目列表移除并落盘用户级
