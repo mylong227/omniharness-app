@@ -141,7 +141,7 @@ test('注入注：压缩游标与工作流记忆各一行（无展开、透明�
 
     // —— 压缩游标：一行完成信号 ——
     assert.ok(probe['compactionPresent'], '压缩游标渲染为 .ctx-inline--compaction 单行注');
-    assert.strictEqual(probe['compactionTitle'], '上下文压缩✔', '✔ 表达压缩完成');
+    assert.strictEqual(probe['compactionTitle'], '上下文压缩✓', '✓ 表达压缩完成');
     assert.match(String(probe['compactionMeta']), /游标 355 · 摘要约/u, '元信息带游标与摘要字数');
     assert.strictEqual(probe['compactionExcerpt'], 0, '压缩单行注不带摘要预览行');
     assert.strictEqual(probe['compactionBg'], 'rgba(0, 0, 0, 0)', '背景与对话流一致（无卡片底）');

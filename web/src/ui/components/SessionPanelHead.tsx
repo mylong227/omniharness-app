@@ -46,6 +46,8 @@ export interface SessionPanelHeadProps {
   readonly view: PanelView;
   /** 切到下一个视图。 */
   readonly onCycleView: () => void;
+  /** 打开项目卡右键菜单（项目卡在 renderProjectsView 里统一接线）。 */
+  readonly onProjectMenu: (path: string, x: number, y: number) => void;
 }
 
 /**
@@ -54,7 +56,7 @@ export interface SessionPanelHeadProps {
  * @returns 区块节点（六个兄弟节点的片段，不额外包 DOM）
  */
 export function SessionPanelHead(props: SessionPanelHeadProps): ReactElement {
-  const { panel, chrome, workspace, search, wsName, view, onCycleView } = props;
+  const { panel, chrome, workspace, search, wsName, view, onCycleView, onProjectMenu } = props;
   return (
     <>
       {/* 品牌头：Ω + 本实现 + 命令面板 + 收起（原 TopBar 的品牌行职责收编于此）。 */}
@@ -73,6 +75,7 @@ export function SessionPanelHead(props: SessionPanelHeadProps): ReactElement {
         onNewInProject={(p) => void workspace.newThreadInProject(p)}
         onReveal={workspace.revealProject}
         onAdd={workspace.addProject}
+        onProjectMenu={onProjectMenu}
       />
       <SessionSectionHead
         rail={chrome.rail}

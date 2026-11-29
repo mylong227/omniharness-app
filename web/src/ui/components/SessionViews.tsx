@@ -16,6 +16,7 @@ import { icon } from '../kit/Icon.tsx';
 import { timeAgo } from '../textUtils.ts';
 import { SessionRowMeta } from '../models/SessionRowMeta.ts';
 import { t } from '../i18n/i18n.ts';
+import { PROJECT_PATH_ATTRIBUTE } from './session/projectPath.ts';
 
 /** 每组默认展示条数。 */
 const PAGE = 10;
@@ -598,6 +599,7 @@ export function renderTimeGroupsView(ctx: ListCtx, now: number = Date.now()): Re
  * @param sessions 会话清单（用于线程计数；缺省为 0）
  * @param onNew 在指定项目新建线程（缺省不渲染按钮）
  * @param onReveal 在系统文件管理器中打开项目目录（缺省不渲染按钮）
+ * @param onMenu 项目卡右键菜单（缺省不启用；坐标为视口坐标）
  * @returns 项目条节点；无项目时为 null
  */
 export function renderProjectsView(
@@ -607,6 +609,7 @@ export function renderProjectsView(
   sessions: readonly SessionEntry[] = [],
   onNew?: (path: string) => void,
   onReveal?: (path: string) => void,
+  onMenu?: (path: string, x: number, y: number) => void,
 ): ReactElement | null {
   if (projects.length === 0) return null;
   const countOf = (path: string): number => {
@@ -627,7 +630,33 @@ export function renderProjectsView(
             className={'ws-project' + (active ? ' active' : '')}
             title={active ? t('当前工作区') : t('点击直接切换到 {path}', { path: p })}
             aria-current={active ? 'true' : undefined}
+            tabIndex={0}
+            {...{ [PROJECT_PATH_ATTRIBUTE]: p }}
             onClick={() => onSwitch(p)}
+            onKeyDown={(e: React.KeyboardEvent<HTMLDivElement>) => {
+              // 卡片内还有「+ / ↗」按钮：键盘事件从子按钮冒上来时不得再切换项目。
+              if (e.target !== e.currentTarget) return;
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                onSwitch(p);
+                return;
+              }
+              if (onMenu === undefined) return;
+              if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+                e.preventDefault();
+                const rect = e.currentTarget.getBoundingClientRect();
+                onMenu(p, rect.left, rect.bottom);
+              }
+            }}
+            onContextMenu={
+              onMenu === undefined
+                ? undefined
+                : (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onMenu(p, e.clientX, e.clientY);
+                  }
+            }
           >
             <span className="ws-project-dot" aria-hidden="true"></span>
             <span className="ws-project-name">{name}</span>

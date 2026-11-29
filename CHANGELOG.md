@@ -6,6 +6,17 @@
 ## [Unreleased]
 
 ### Added（新增）
+- **侧栏项目卡右键菜单 + 移除项目**（2026-11-28，用户口径「侧栏项目能删掉」）：
+  · RPC 面新增 `workspace.remove`（117→118 方法）：只把路径从项目列表移除并落盘用户级
+    `omniharness.json`——**不删文件、不动会话存档**；目录已被外部删除的项目同样能移除
+    （这正是最常见的移除理由），重复移除幂等。
+  · 移除**当前**项目时服务端先切到剩余第一个项目再移除（`commitWorkspaceSwitch` 会把旧根
+    收编回列表，顺序反了会删不掉）；列表只剩当前一个时 fail-fast 拒绝，文案给可行动提示。
+  · 项目卡右键菜单（`SessionProjectMenu`）含「在 {name} 新建线程 / 打开项目目录 / 移除项目…」，
+    移除前经应用内确认框（`DialogService`，不弹原生 confirm）；支持 Shift+F10 / ContextMenu
+    键的键盘等价入口，关闭后焦点归还项目卡（`data-project-path`）。
+  · 浮层行为（贴边翻转 / 点空白与滚动关闭 / ↑↓ 键盘漫游）从会话行菜单抽成
+    `session/useContextMenu`，两套菜单共用一份实现。
 - **文件调研底座接入（R36，内核 0.1.0-alpha.55 vendored）**：项目调研的文件能力下沉 Rust——
   · 文件树（UI 左栏）与工作区路径搜索（「+ → 文件和聊天」）原生优先：`WorkspaceTree` /
     `WorkspaceSearchService` 经 `NativeResearchFs` 调内核 `fs.scan_tree` / `fs.search_paths`
@@ -36,6 +47,17 @@
     清掉已退役 `design/` 台账的相对链接与代码注释引用。
 
 ### Fixed（修复）
+- **清上一轮遗留测试红（2026-11-28 / 11-29）**：
+  · `systemNoteCard` 的压缩游标标题断言用了 U+2714 `✔`，实现与 en 词条都是 U+2713 `✓`——
+    对齐到实现字符（文案未变，只修断言）。
+  · WorkIndicator 移除后，`brandArc` 真机判据与 `BrandMark` 的 `compact` 变体仍指向已不存在的
+    工作状态条：一并退役（月弧保留在思考轨迹行内的 `bare` 版，视觉口径不变）。
+- **家目录下的项目在列表里变成 `~/…` 后无法切换 / 移除**（2026-11-28，移除项目联调实测）：
+  用户级配置按可移植形态落盘（`PortablePath.compact` → `~/…`、`/` 分隔），但内核 `configFile.load`
+  只做扁平化、不展开模板，读回后仍是 `~/…`；`resolve()` 于是把它拼成 `cwd/~/…` 的幽灵路径，
+  切换/移除家目录下的项目会报「目录不存在」。`ServerConfigStore` 现在读取 `workspaces` /
+  项目列表基座时统一 `PortablePath.expand` + `resolve` 成本机绝对路径（新增判据
+  `tests/workspaceRemove.test.ts` 的可移植路径用例钉住）。
 - **`npm start`/`start.cmd` 的 `[tmp-sweep]` 告警（2026-11-27）**：`scripts/startAll.ts` 此前经
   自动生成的对接面 `dist/src/host/kernel/maintenance.js` 取 `TmpSweep`，而 `kernel:surface` 只保留
   业务实际用到的符号（`scripts/` 不在扫描范围）⇒ 该符号被裁剪，每次启动必报

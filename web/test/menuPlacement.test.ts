@@ -1,4 +1,4 @@
-﻿// 右键菜单**贴边翻转**门禁（零 DOM、确定性）：菜单任何情况下都必须完整落在视口内。
+// 右键菜单**贴边翻转**门禁（零 DOM、确定性）：菜单任何情况下都必须完整落在视口内。
 //
 // ## 缺陷形态（2026-09-27 用户点名）
 //
@@ -54,7 +54,12 @@ test('接线守卫：左栏菜单必须走 MenuPlacement（不得直接写鼠标
   const { dirname, join } = await import('node:path');
   const { fileURLToPath } = await import('node:url');
   const here = dirname(fileURLToPath(import.meta.url));
-  const panel = readFileSync(join(here, '..', 'src', 'ui', 'components', 'SessionPanel.tsx'), 'utf8');
-  assert.match(panel, /MenuPlacement\.clamp\(/, '菜单定位必须走 MenuPlacement.clamp');
-  assert.match(panel, /menuRef/, '必须先量出菜单真实宽高再翻转');
+  // 2026-11-28：浮层行为抽到 useContextMenu（会话行菜单与项目卡菜单共用），
+  // 守卫的锚点随之从 SessionPanel.tsx 跟到该实现文件（接线语义不变）。
+  const hook = readFileSync(
+    join(here, '..', 'src', 'ui', 'components', 'session', 'useContextMenu.ts'),
+    'utf8',
+  );
+  assert.match(hook, /MenuPlacement\.clamp\(/, '菜单定位必须走 MenuPlacement.clamp');
+  assert.match(hook, /menuRef/, '必须先量出菜单真实宽高再翻转');
 });

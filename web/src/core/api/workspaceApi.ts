@@ -28,6 +28,16 @@ export class WorkspaceApi {
     return this.rpc('workspace.add', { path });
   }
 
+  /**
+   * 移除项目（侧栏右键「删除项目」）：只把路径从项目列表移除——不删文件、不动会话存档。
+   * 移除的是当前项目时服务端自动切到剩余第一个项目（`workspace` 为生效后的新当前根）。
+   * @param path 项目路径
+   * @returns `{ workspace?, workspaces }`：生效后的当前根（发生切换时）与最新项目列表
+   */
+  public removeWorkspace(path: string): Promise<{ workspace?: string; workspaces: string[] }> {
+    return this.rpc('workspace.remove', { path });
+  }
+
   /** 服务端目录浏览（+ 添加项目的文件夹选择器 / 附件文件选择器数据源）。
    *  includeFiles=true 时同时返回当前目录下的文件清单（附件 FilePicker 复用）。 */
   public browseFs(

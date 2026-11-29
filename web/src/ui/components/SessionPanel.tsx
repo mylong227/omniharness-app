@@ -40,9 +40,10 @@ import type { SessionWorkspaceApi } from './session/useSessionWorkspace.ts';
 import { nextPanelView } from './session/viewCycle.ts';
 import type { PanelView } from './session/viewCycle.ts';
 import { PathJoiner } from '../models/PathJoiner.ts';
-import { MenuPlacement } from '../models/MenuPlacement.ts';
-import { useRowMenuKeyboard } from './useRowMenuKeyboard.ts';
 import { SessionOrder } from '../models/SessionOrder.ts';
+import { SessionProjectMenu } from './SessionProjectMenu.tsx';
+import { PROJECT_PATH_ATTRIBUTE } from './session/projectPath.ts';
+import { useContextMenu } from './session/useContextMenu.ts';
 import type { ApiClient } from '../../core/ApiClient.ts';
 import type { SessionEntry } from '../shared.ts';
 import { t } from '../i18n/i18n.ts';
@@ -101,12 +102,13 @@ export interface SessionPanelProps {
  * @returns 左栏节点
  */
 export const SessionPanel = React.memo(function SessionPanel(props: SessionPanelProps): ReactElement {
-  const { api, toast, workspaceEpoch } = useApp();
+  const { api, toast, dialog, workspaceEpoch } = useApp();
   const menu = useRowMenu();
   const chrome = useSidebarChrome(menu.close);
   const workspace = useSessionWorkspace({
     api,
     toast,
+    dialog,
     workspaceEpoch,
     onNew: props.onNew,
     onWorkspaceResolved: props.onWorkspaceResolved,
@@ -166,6 +168,11 @@ interface SessionPanelBodyProps {
 function SessionPanelBody(props: SessionPanelBodyProps): ReactElement {
   const { api, panel, chrome, workspace, search, touch, menu, grouping, rename, remove } = props;
   const [view, setView] = React.useState<'time' | 'ws' | 'cards'>('ws');
+  const projectMenu = useContextMenu({ restoreAttribute: PROJECT_PATH_ATTRIBUTE });
+  // 项目下拉收起时同步收起项目卡右键菜单：否则菜单会悬空留在已收起的下拉之上。
+  React.useEffect(() => {
+    if (!chrome.wsMenuOpen) projectMenu.close();
+  }, [chrome.wsMenuOpen, projectMenu.close]);
   // 置顶改为**服务端真源**（2026-11-06）：从会话条目派生（sessions.list 回传 pinned 字段），
   // 本地不再持 localStorage 副本——切设备/换浏览器看到同一批置顶。
   const pinnedIds = React.useMemo(
@@ -205,6 +212,7 @@ function SessionPanelBody(props: SessionPanelBodyProps): ReactElement {
         wsName={wsName}
         view={view}
         onCycleView={() => setView((prev) => nextPanelView(prev))}
+        onProjectMenu={projectMenu.open}
       />
       <div
         id="sessions"
@@ -227,6 +235,15 @@ function SessionPanelBody(props: SessionPanelBodyProps): ReactElement {
       {workspace.picking ? (
         <FolderPicker api={api} onCancel={workspace.cancelPicker} onPick={(path) => void workspace.pickProject(path)} />
       ) : null}
+      <SessionProjectMenu
+        menu={projectMenu}
+        projects={workspace.projects}
+        actions={{
+          onNew: workspace.newThreadInProject,
+          onReveal: workspace.revealProject,
+          onRemove: workspace.removeProject,
+        }}
+      />
       <SessionRowMenuSlot
         menu={menu}
         sessions={panel.sessions}
@@ -289,66 +306,37 @@ interface RowMenuState {
   readonly toggleConfig: () => void;
 }
 
+/** 行菜单与左栏右缘的最小间距（px）：不覆盖会话行，避免下一次点行误触菜单项。 */
+const SESSION_MENU_COLUMN_GAP_PX = 6;
+
+/**
+ * 行菜单的水平落点：贴到左栏右侧（右键位置若落在会话行上，菜单不覆盖行）。
+ * @param anchor 鼠标锚点
+ * @param menu 菜单元素（用于找所在左栏）
+ * @returns 菜单左缘 x
+ */
+function rowMenuLeft(anchor: RowMenuAnchor, menu: HTMLElement): number {
+  const leftCol = menu.closest('.col.left');
+  const colRight = leftCol === null ? 0 : leftCol.getBoundingClientRect().right;
+  return Math.max(anchor.x, colRight + SESSION_MENU_COLUMN_GAP_PX);
+}
+
 /**
  * 行右键菜单：锚点 / 展开态 / 贴边翻转 / 点空白与滚动关闭 / WAI-ARIA roving。
  * @returns 菜单状态与动作
  */
 function useRowMenu(): RowMenuState {
-  const [anchor, setAnchor] = React.useState<RowMenuAnchor | null>(null);
   const [configOpen, setConfigOpen] = React.useState<boolean>(false);
-  const [pos, setPos] = React.useState<{ x: number; y: number } | null>(null);
-  const menuRef = React.useRef<HTMLDivElement | null>(null);
+  // 浮层行为（定位 / 关闭 / 键盘）与项目卡菜单共用同一实现，这里只补「配置分组」展开态。
+  const menu = useContextMenu({ offsetLeft: rowMenuLeft, layoutKey: configOpen });
 
   /** 打开菜单（先收起上次展开的「配置」分组）。 */
   const open = (id: string, x: number, y: number): void => {
     setConfigOpen(false);
-    setAnchor({ id, x, y });
+    menu.open(id, x, y);
   };
-  const close = React.useCallback((): void => setAnchor(null), []);
   const toggleConfig = (): void => setConfigOpen((v) => !v);
-
-  // 右键菜单：点空白处 / 滚动即关闭（菜单 fixed 定位，滚动后位置就错了）。
-  React.useEffect(() => {
-    if (anchor === null) return;
-    const onEvent = (e: Event): void => {
-      // 菜单内部点击（如展开「配置」分组）不算“点空白处”，否则分组刚展开就被关掉。
-      const el = menuRef.current;
-      if (el !== null && e.target instanceof Node && el.contains(e.target)) return;
-      setAnchor(null);
-      setConfigOpen(false);
-    };
-    window.addEventListener('click', onEvent);
-    window.addEventListener('scroll', onEvent, true);
-    return () => {
-      window.removeEventListener('click', onEvent);
-      window.removeEventListener('scroll', onEvent, true);
-    };
-  }, [anchor]);
-  useRowMenuKeyboard(anchor, menuRef); // W5 收口：行菜单 roving（打开落焦/↑↓/Home/End/归还行焦点）。
-
-  // 贴边翻转：量出菜单真实宽高后把它夹进视口（贴近右下角时向左/向上翻，永不溢出屏幕边缘）。
-  // 先隐藏后定位，避免用户看到「先在鼠标处闪一下再跳走」。
-  React.useLayoutEffect(() => {
-    if (anchor === null) {
-      setPos(null);
-      return;
-    }
-    const el = menuRef.current;
-    if (el === null) return;
-    // 菜单贴到左栏右侧：右键位置若落在会话行上，菜单不覆盖行，避免下一次点行误触菜单项。
-    const leftCol = el.closest('.col.left');
-    const colRight = leftCol === null ? 0 : leftCol.getBoundingClientRect().right;
-    const anchorX = Math.max(anchor.x, colRight + 6);
-    const p = MenuPlacement.clamp(
-      anchorX,
-      anchor.y,
-      { w: el.offsetWidth, h: el.offsetHeight },
-      { w: window.innerWidth, h: window.innerHeight },
-    );
-    setPos((prev) => (prev !== null && prev.x === p.x && prev.y === p.y ? prev : p));
-  }, [anchor, configOpen]);
-
-  return { anchor, pos, configOpen, menuRef, open, close, toggleConfig };
+  return { ...menu, configOpen, open, toggleConfig };
 }
 
 /**

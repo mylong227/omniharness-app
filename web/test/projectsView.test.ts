@@ -14,16 +14,19 @@ function Projects(props: {
   projects: string[];
   wsPath: string;
   sessions: readonly SessionEntry[];
+  onSwitch?: (path: string) => void;
   onNew?: (path: string) => void;
   onReveal?: (path: string) => void;
+  onMenu?: (path: string, x: number, y: number) => void;
 }): React.ReactElement | null {
   return renderProjectsView(
     props.projects,
     props.wsPath,
-    () => {},
+    props.onSwitch ?? (() => {}),
     props.sessions,
     props.onNew,
     props.onReveal,
+    props.onMenu,
   );
 }
 
@@ -85,5 +88,41 @@ test('项目动作：新建线程与打开目录都带项目路径，且不触�
     'reveal:D:\\work\\alpha',
     'new:D:\\work\\beta',
     'reveal:D:\\work\\beta',
+  ]);
+});
+
+test('项目卡右键：带路径与视口坐标打开菜单，且卡片带焦点归还锚点', () => {
+  const calls: string[] = [];
+  const { node } = renderFacade(Projects, {
+    props: {
+      projects: ['D:\\work\\alpha', 'D:\\work\\beta'],
+      wsPath: 'D:\\work\\alpha',
+      sessions: [],
+      onMenu: (p: string, x: number, y: number) => calls.push(`${p}@${x},${y}`),
+    },
+  });
+  const cards = byClass(node, 'ws-project');
+  assert.strictEqual(cards[1]?.props['data-project-path'], 'D:\\work\\beta');
+  fireEvent.contextMenu(cards[1]!.el, { clientX: 120, clientY: 40 });
+  assert.deepStrictEqual(calls, ['D:\\work\\beta@120,40']);
+});
+
+test('项目卡键盘：Enter 切换，Shift+F10 在卡片处打开同一菜单', () => {
+  const calls: string[] = [];
+  const { node } = renderFacade(Projects, {
+    props: {
+      projects: ['D:\\work\\alpha', 'D:\\work\\beta'],
+      wsPath: 'D:\\work\\alpha',
+      sessions: [],
+      onSwitch: (p: string) => calls.push(`switch:${p}`),
+      onMenu: (p: string, x: number, y: number) => calls.push(`${p}@${x},${y}`),
+    },
+  });
+  const cards = byClass(node, 'ws-project');
+  fireEvent.keyDown(cards[1]!.el, { key: 'F10', shiftKey: true });
+  fireEvent.keyDown(cards[1]!.el, { key: 'Enter' });
+  assert.deepStrictEqual(calls, [
+    'D:\\work\\beta@0,0',
+    'switch:D:\\work\\beta',
   ]);
 });

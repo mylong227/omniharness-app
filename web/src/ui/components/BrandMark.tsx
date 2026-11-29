@@ -1,4 +1,4 @@
-// 品牌标识（Ω 芯片）：全站唯一的「实心品牌件」，侧栏头、工作状态条与思考轨迹共用。
+// 品牌标识（Ω 芯片）：全站唯一的「实心品牌件」，侧栏头、控制台与思考轨迹共用。
 //
 // 为什么单独成组件：品牌形状/底色/动效只有一处定义，避免「侧栏是圆角方块、状态条是另一个圆点」
 // 这种同一品牌两种长相的漂移。
@@ -9,16 +9,15 @@
 // 色随主题 accent-2（不再用独立蓝青色组）。动画全在 CSS（minimal.css 的 bm-arc 系列），
 // reduced-motion 时弧静止。
 //
+// 2026-11-28：紧凑版随 WorkIndicator 一起退役（工作状态条已移除，Composer 直连运行态）；
+// 现存的旋转态只剩思考轨迹行内的「裸字版」。
+//
 // 纯展示、aria-hidden：标识是装饰，产品名由旁边的文字承担朗读职责。
 
 import type { ReactElement } from 'react';
 
 /** BrandMark 组件的入参。 */
 export interface BrandMarkProps {
-  /**
-   * 紧凑版（工作状态条用）：白芯片 + 月弧 + 居中 Ω。
-   */
-  compact?: boolean;
   /**
    * 裸字版（思考轨迹的「运行中」信号用）：同款月弧 + Ω，但不带芯片底——
    * 环直接坐在行里，替换掉原来的转圈描边环。
@@ -49,17 +48,10 @@ function SpinOmega(): ReactElement {
  * @returns 标识节点
  */
 export function BrandMark(props: BrandMarkProps): ReactElement {
-  const { compact, bare } = props;
+  const { bare } = props;
   if (bare === true) {
     return (
       <span className="brand-mark brand-mark--spin brand-mark--bare" aria-hidden="true">
-        <SpinOmega />
-      </span>
-    );
-  }
-  if (compact === true) {
-    return (
-      <span className="brand-mark brand-mark--spin brand-mark--compact" aria-hidden="true">
         <SpinOmega />
       </span>
     );

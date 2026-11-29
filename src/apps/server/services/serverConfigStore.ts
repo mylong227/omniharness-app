@@ -3,6 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { configFile, type FileConfig } from '../../../host/kernel/config.ts';
 import { ConfigError } from '../../../host/kernel/config.ts';
+import { PortablePath } from '../../../host/kernel/util.ts';
 import { PERSISTABLE_KEYS, SECTION_REPLACE_KEYS } from './configPersistKeys.ts';
 import { ProviderPresets, type ProviderPreset } from './providerPresets.ts';
 import { UserLevelConfigStore } from './userLevelConfigStore.ts';
@@ -172,9 +173,25 @@ export class ServerConfigStore {
    * @returns `{ current: string; workspaces: string[] }`
    */
   public workspaces(): { current: string; workspaces: string[] } {
-    const saved = this.fileConfig().workspaces ?? [];
+    const saved = (this.fileConfig().workspaces ?? []).map((entry) =>
+      ServerConfigStore.absoluteProjectPath(entry, this.deps.userHomedir),
+    );
     const current = this.workspace();
     return { current, workspaces: [...new Set([current, ...saved])] };
+  }
+
+  /**
+   * 把配置里的项目路径展开成本机绝对路径。
+   *
+   * 为什么需要：用户级配置按可移植形态**写作** `~/…`（见 `UserLevelConfigStore.persistLocalState`），
+   * 但 `configFile.load` 只做扁平化、不展开模板；不在这里展开的话，列表里的 `~/work/x` 会被
+   * `resolve()` 当成「cwd/~/work/x」——切换/移除家目录下的项目会直接报「目录不存在」。
+   * @param entry 配置里的路径（`~/…` / `$VAR` / `%VAR%` / 绝对路径）
+   * @param userHomedir 用户级家目录覆盖（单测隔离用；缺省 `os.homedir()`）
+   * @returns 本机绝对路径
+   */
+  private static absoluteProjectPath(entry: string, userHomedir: string | undefined): string {
+    return resolve(PortablePath.expand(entry, userHomedir));
   }
 
   /**
@@ -260,9 +277,42 @@ export class ServerConfigStore {
    */
   public addWorkspace(raw: unknown): unknown {
     const root = this.requireDirectory(raw);
-    const list = this.localState().workspaces ?? this.fileConfig().workspaces ?? [];
+    const list = this.savedProjects();
     if (!list.includes(root)) {
       this.overrides = { ...this.overrides, workspaces: [...list, root] };
+      this.persist();
+    }
+    return this.workspaces();
+  }
+
+  /**
+   * 配置里已保存的项目路径（本机绝对形态；见 {@link absoluteProjectPath}）。
+   * @returns 项目路径数组
+   */
+  private savedProjects(): string[] {
+    const list = this.localState().workspaces ?? this.fileConfig().workspaces ?? [];
+    return list.map((entry) => ServerConfigStore.absoluteProjectPath(entry, this.deps.userHomedir));
+  }
+
+  /**
+   * 「移除项目」（2026-11-28 右键菜单）：只把路径从 workspaces 列表移除并持久化——
+   * **不删文件、不动会话存档**。不校验目录存在性：目录已被外部删除的项目同样要能移除
+   * （这正是最常见的移除理由之一）。不在列表时幂等返回（重复移除零副作用）。
+   * @param raw 候选路径（与 {@link addWorkspace} 同款 resolve 归一后精确匹配）
+   * @returns 最新工作区列表
+   */
+  public removeWorkspace(raw: unknown): { current: string; workspaces: string[] } {
+    const root =
+      typeof raw === 'string'
+        ? ServerConfigStore.absoluteProjectPath(raw, this.deps.userHomedir)
+        : '';
+    const list = this.savedProjects();
+    // Windows 路径大小写不敏感：精确匹配之外补一手小写兜底（列表条目来自历史 resolve，形态可能漂移）。
+    const isTarget = (entry: string): boolean =>
+      entry === root || (process.platform === 'win32' && entry.toLowerCase() === root.toLowerCase());
+    const next = list.filter((entry) => !isTarget(entry));
+    if (next.length !== list.length) {
+      this.overrides = { ...this.overrides, workspaces: next };
       this.persist();
     }
     return this.workspaces();
@@ -281,7 +331,7 @@ export class ServerConfigStore {
   ): { current: string; workspaces: string[] } {
     // 写基取**本机运行态**那份（用户级）：项目文件不再承载项目列表，若拿它当基会把列表写回项目文件。
     // 回退也走**过滤后**的 fileConfig：未信任项目的 workspaces 不能被 UI 添加/切换动作收编进用户级。
-    const saved = this.localState().workspaces ?? this.fileConfig().workspaces ?? [];
+    const saved = this.savedProjects();
     this.overrides = {
       ...this.overrides,
       workspace: root,

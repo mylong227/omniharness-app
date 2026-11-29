@@ -104,6 +104,8 @@ export const SERVER: Readonly<Record<string, string>> = {
   '自动化间隔必须为 5–1440 分钟': 'Automation interval must be 5–1440 minutes',
   '路径不能为空': 'Path cannot be empty',
   '目录不存在或不是文件夹: ': 'Directory does not exist or is not a folder: ',
+  '不能移除当前项目：项目列表只剩这一个。请先添加其它项目。':
+    'Cannot remove the current project: it is the only one in the list. Add another project first.',
   'checkpoint.list 需要 sessionId': 'checkpoint.list requires sessionId',
   'checkpoint.create 需要 sessionId': 'checkpoint.create requires sessionId',
   'checkpoint.create 需要 label': 'checkpoint.create requires a label',

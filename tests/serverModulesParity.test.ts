@@ -46,8 +46,8 @@ describe('RPC parity 快照（coreModules）', () => {
   const entries = collectMethods(coreModules());
   const methods = entries.map((e) => e.method).sort();
 
-  it('方法总数 == 117（116 + model.adapters，Router 卡 env 预检；有意识地增减并同步 web ApiClient）', () => {
-    expect(methods.length).toBe(117);
+  it('方法总数 == 118（117 + workspace.remove，项目卡右键移除；有意识地增减并同步 web ApiClient）', () => {
+    expect(methods.length).toBe(118);
   });
 
   it('全量方法清单（按域前缀分组快照）', () => {
@@ -169,6 +169,7 @@ describe('RPC parity 快照（coreModules）', () => {
         "vault.set",
         "workspace.add",
         "workspace.list",
+        "workspace.remove",
         "workspace.switch",
       ]
     `);

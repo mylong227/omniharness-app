@@ -33,6 +33,8 @@ export interface SessionProjectSwitcherProps {
   readonly onNewInProject: (path: string) => void;
   /** 在系统文件管理器中打开项目目录。 */
   readonly onReveal: (path: string) => void;
+  /** 打开项目卡右键菜单（坐标 = 视口坐标）。 */
+  readonly onProjectMenu: (path: string, x: number, y: number) => void;
   /** 打开「添加项目」目录选择器。 */
   readonly onAdd: () => void;
 }
@@ -69,6 +71,7 @@ export function SessionProjectSwitcher(props: SessionProjectSwitcherProps): Reac
             sessions,
             (p) => props.onNewInProject(p),
             props.onReveal,
+            props.onProjectMenu,
           )}
           <button
             className="ws-add"

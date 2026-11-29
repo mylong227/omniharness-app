@@ -263,16 +263,6 @@
 /* 裸字版（思考轨迹行内）：同套星环坐在透明底上，尺寸收小、色随 accent-2 */
 
 
-.brand-mark--compact::after {
-  content: none;
-}
-
-
-
-
-
-
-
 
 @keyframes brand-breathe {
   0%,

@@ -12,8 +12,10 @@
 import * as React from 'react';
 import { desktopBridge } from '../../../core/desktop/DesktopBridge.ts';
 import type { ApiClient } from '../../../core/ApiClient.ts';
+import type { DialogService } from '../../../core/DialogService.ts';
 import type { ToastKind } from '../../../core/ToastService.ts';
 import type { FsNode } from '../../../types/models.ts';
+import { PathJoiner } from '../../models/PathJoiner.ts';
 import { t } from '../../i18n/i18n.ts';
 
 /** Toast 签名（与 AppContext 的 toast 一致）。 */
@@ -32,6 +34,8 @@ interface WorkspaceSetters {
 interface WorkspaceOpsDeps extends WorkspaceSetters {
   readonly api: ApiClient;
   readonly toast: Toast;
+  /** 确认对话框（移除项目前确认用）。 */
+  readonly dialog: DialogService;
   /** 当前工作区路径（同路径短路、归入当前项目都用它）。 */
   readonly wsPath: string;
   /** 新建会话（在项目内新建线程用）。 */
@@ -47,6 +51,8 @@ interface WorkspaceSwitchOps {
   readonly switchProject: (path: string) => Promise<boolean>;
   readonly newThreadInProject: (path: string) => Promise<void>;
   readonly pickProject: (path: string) => Promise<void>;
+  /** 右键移除项目（只移除记录；当前项目被移除时服务端自动切到剩余第一个）。 */
+  readonly removeProject: (path: string) => Promise<void>;
 }
 
 /** 其它项目动作。 */
@@ -105,7 +111,32 @@ function makeWorkspaceSwitcher(d: WorkspaceOpsDeps): WorkspaceSwitchOps {
     }
   };
 
-  return { switchProject, newThreadInProject, pickProject };
+  /**
+   * 右键移除项目（2026-11-28）：先经确认框，再调服务端移除——只移除列表记录，
+   * 不删文件、不动会话存档。移除的是当前项目时服务端自动切到剩余第一个，
+   * 这里按返回的 `workspace` 同步本地当前路径（文件树 / 面包屑随之刷新）。
+   */
+  const removeProject = async (path: string): Promise<void> => {
+    const name = PathJoiner.basename(path);
+    const ok = await d.dialog.confirm(
+      t('从项目列表移除「{name}」？只移除记录，不删除文件与会话。', { name }),
+      { title: t('移除项目'), confirmLabel: t('移除'), danger: true },
+    );
+    if (!ok) return;
+    try {
+      const res = await d.api.workspace.removeWorkspace(path);
+      d.setProjects(res.workspaces);
+      if (typeof res.workspace === 'string' && res.workspace !== d.wsPath) {
+        applyWorkspace(res.workspace);
+        d.onWorkspaceSwitched?.();
+      }
+      d.toast(t('已移除项目「{name}」', { name }));
+    } catch (e) {
+      d.toast(t('移除失败：{msg}', { msg: (e as Error).message }), 'err');
+    }
+  };
+
+  return { switchProject, newThreadInProject, pickProject, removeProject };
 }
 
 /**
@@ -157,6 +188,8 @@ function makeProjectOps(d: WorkspaceOpsDeps): ProjectOps {
 export interface SessionWorkspaceDeps {
   readonly api: ApiClient;
   readonly toast: Toast;
+  /** 确认对话框（移除项目前确认用；与行删除共用同一 DialogService）。 */
+  readonly dialog: DialogService;
   /** 项目身份代数（变化即重取项目清单）。 */
   readonly workspaceEpoch?: number | undefined;
   readonly onNew: () => void;
@@ -188,7 +221,7 @@ export interface SessionWorkspaceApi extends WorkspaceSwitchOps, ProjectOps {
  * @returns 工作区状态与动作
  */
 export function useSessionWorkspace(deps: SessionWorkspaceDeps): SessionWorkspaceApi {
-  const { api, toast, workspaceEpoch, onNew, onWorkspaceResolved, onWorkspaceSwitched, closeWsMenu } = deps;
+  const { api, toast, dialog, workspaceEpoch, onNew, onWorkspaceResolved, onWorkspaceSwitched, closeWsMenu } = deps;
   const [wsPath, setWsPath] = React.useState<string>('');
   const [projects, setProjects] = React.useState<string[]>([]);
   const [picking, setPicking] = React.useState<boolean>(false);
@@ -236,6 +269,7 @@ export function useSessionWorkspace(deps: SessionWorkspaceDeps): SessionWorkspac
   const opsDeps: WorkspaceOpsDeps = {
     api,
     toast,
+    dialog,
     wsPath,
     onNew,
     closeWsMenu,

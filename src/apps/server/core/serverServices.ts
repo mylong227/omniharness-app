@@ -1,4 +1,5 @@
 import { AppText } from '../../i18n/AppText.ts';
+import { resolve } from 'node:path';
 import { ContextWindowCatalog } from '../../../host/kernel/context.ts';
 import { SubagentTree } from '../../../host/kernel/core.ts';
 import type { ResolvedConfig, SubagentTreePort } from '../../../host/kernel/contracts.ts';
@@ -582,6 +583,34 @@ export class ServerServices {
     this.runtime.invalidateGraph();
     const workspaces = this.configStore.commitWorkspaceSwitch(root, previous);
     return { ok: true, workspace: root, workspaces: workspaces.workspaces };
+  }
+
+  /**
+   * 「移除项目」（2026-11-28 右键菜单）：把路径从项目列表移除——**不删文件、不动会话存档**。
+   * 移除的是**当前**工作区时先切到剩余第一个项目再移除（运行时必须始终站在一个有效根上；
+   * `commitWorkspaceSwitch` 会把旧根收编回列表，所以移除必须发生在切换**之后**）；
+   * 只剩当前一个项目时拒绝移除（fail-fast，错误文案给可行动提示）。
+   * @param raw 候选路径
+   * @returns `{ workspaces }`（移除后的项目列表；发生切换时一并给出生效的新当前根）
+   */
+  public removeWorkspace(raw: unknown): { workspace?: string; workspaces: string[] } {
+    const target = typeof raw === 'string' ? resolve(raw.trim()) : '';
+    const current = this.configStore.workspace();
+    const isTargetCurrent =
+      target === current ||
+      (process.platform === 'win32' && target.toLowerCase() === current.toLowerCase());
+    if (!isTargetCurrent) {
+      return { workspaces: this.configStore.removeWorkspace(raw).workspaces };
+    }
+    const remaining = this.configStore.workspaces().workspaces.filter((entry) => entry !== current);
+    if (remaining.length === 0) {
+      throw new Error(AppText.t('不能移除当前项目：项目列表只剩这一个。请先添加其它项目。'));
+    }
+    const switched = this.switchWorkspace(remaining[0] as string) as { workspace: string };
+    return {
+      workspace: switched.workspace,
+      workspaces: this.configStore.removeWorkspace(raw).workspaces,
+    };
   }
 
   // ── 原 AppServerObservabilityHandlers 辅助 ───────────────────────────────────
