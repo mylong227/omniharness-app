@@ -95,6 +95,10 @@ function makeController() {
     navigate: () => {},
   };
   let epochCount = 0;
+  /** 模拟「点新建」：视图摘除会让代数 +1（见 ViewAttachment.detach）。 */
+  const detachView = (): void => {
+    epochCount += 1;
+  };
   const sessions = {
     async refreshSessions() {},
     clearRemoteBusy() {},
@@ -104,6 +108,7 @@ function makeController() {
       attach: () => (epochCount += 1),
       epoch: () => epochCount,
       detached: false,
+      detach: detachView,
     },
     modes: { flush: async () => {} },
   };
@@ -112,7 +117,7 @@ function makeController() {
     services as unknown as AppServices,
     sessions as unknown as SessionController,
   );
-  return { state, ctrl, runCalls, aborts, gates };
+  return { state, ctrl, runCalls, aborts, gates, detachView };
 }
 
 test('并行会话：切到另一个会话发送时立即开跑，不排队', async () => {
@@ -190,6 +195,39 @@ test('并行会话：停止只停当前视图那一个回合（不误停后台�
     before,
     '后台会话的收尾不写进当前视图（含正文/错误/中止提示）',
   );
+});
+
+test('并行会话：新会话回合在跑时点「新建」再发一条，必须新开跑（占位回合不属于新视图）', async () => {
+  // 2026-11-29 用户实测：先开一个会话（新会话首条 ⇒ 回合登记在占位键上），再点「新建」开
+  // 另一个会话发送 ⇒ 被加入队列。根因：占位键仍指向上一代的在跑回合，`runForView()` 把
+  // 新视图误判成「本会话在跑」。占位回合只属于发起它的那一代视图（detach 推进代数）。
+  const { state, ctrl, runCalls, gates, detachView } = makeController();
+  state.currentThreadId = '';
+  const first = ctrl.send('会话 A 的第一条', [], []);
+  await flush();
+  assert.strictEqual(runCalls.length, 1);
+  assert.strictEqual(state.busy, true);
+
+  // 用户点「新建」：视图摘除（代数 +1）、当前会话清空；会话 A 的回合仍在后台跑。
+  detachView();
+  state.currentThreadId = null;
+  state.busy = false;
+
+  const second = ctrl.send('会话 B 的第一条', [], []);
+  await flush();
+  assert.strictEqual(runCalls.length, 2, '新会话必须立即开跑，不得进队列');
+  assert.strictEqual((state.queuedMessages as unknown[]).length, 0, '不得入队');
+  assert.strictEqual(runCalls[1]?.['prompt'], '会话 B 的第一条');
+  assert.strictEqual(runCalls[1]?.['threadId'], undefined, '新会话首条不带 threadId');
+  assert.strictEqual(state.busy, true, '新会话自己的回合在跑');
+  assert.strictEqual(state.streamOwnedByView, false, '两个回合重叠 ⇒ 不逐字');
+
+  gates[0]!.resolve({ threadId: 'sess_a' });
+  gates[1]!.resolve({ threadId: 'sess_b' });
+  await first;
+  await second;
+  await flush();
+  assert.strictEqual(state.busy, false);
 });
 
 test('并行会话：同一会话在跑时发送仍旧排队（不得并出第二个回合）', async () => {

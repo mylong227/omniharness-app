@@ -120,6 +120,10 @@ export class ComposerController {
    * `thread.event` 会带 sessionId 让前端**提前认领**会话 id（`currentThreadId` 由 null 变成
    * 'sess_x'）。此时回合仍登记在占位键上，若只按 id 查就会把「正在生成」判成「空闲」——
    * 插话会被误判成新回合、发送也会并出第二个回合。占位回合在飞时按占位键回落。
+   *
+   * 但占位回合只属于**发起它的那一代视图**：点「新建」会 `detach()`（视图代数 +1），旧回合
+   * 仍在后台跑，却不再属于当前视图——不做这层代数比对，新会话的第一条会被误判成
+   * 「本会话在跑」而进队列（2026-11-29 用户实测：先开会话 → 再开新会话 → 发送被加入队列）。
    * @returns 回合登记项；当前视图空闲为 undefined。
    */
   private runForView(): ComposerRun | undefined {
@@ -129,7 +133,9 @@ export class ComposerController {
       if (byThreadId !== undefined) return byThreadId;
     }
     if (this.newRunKey === null) return undefined;
-    return this.runs.get(this.newRunKey);
+    const pending = this.runs.get(this.newRunKey);
+    if (pending === undefined) return undefined;
+    return pending.epoch === this.sessions.viewAttachment.epoch() ? pending : undefined;
   }
 
   /**
