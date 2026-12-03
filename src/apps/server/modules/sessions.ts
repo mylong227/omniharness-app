@@ -29,7 +29,7 @@ export function sessionsModule(): ServerModule {
           dir: r.dir,
           sessions: r.sessions.map((session) => ({
             ...session,
-            running: s.activeTurns.has(session.sessionId),
+            running: s.isSessionRunning(session.sessionId),
           })),
         };
       });
@@ -38,7 +38,7 @@ export function sessionsModule(): ServerModule {
       );
       ctx.rpc('sessions.delete', async (params) => {
         const id = String(params['sessionId'] ?? '');
-        if (s.activeTurns.has(id)) return { ok: false, error: 'session_running' };
+        if (s.isSessionRunning(id)) return { ok: false, error: 'session_running' };
         return s.sessionArchive.delete(id);
       });
       ctx.rpc('sessions.fork', async (params) =>
@@ -59,7 +59,7 @@ export function sessionsModule(): ServerModule {
       ctx.rpc('sessions.setWorkspace', async (params) => {
         const sessionId = typeof params['sessionId'] === 'string' ? params['sessionId'] : '';
         // 运行中的会话不允许改写归属（存档正被 write-behind 追加）；注释与实现必须一致。
-        if (s.activeTurns.has(sessionId)) {
+        if (s.isSessionRunning(sessionId)) {
           throw new Error(AppText.t('会话正在运行，暂不能修改归属（结束后再试）'));
         }
         const workspace = typeof params['workspace'] === 'string' ? params['workspace'] : '';

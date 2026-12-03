@@ -221,7 +221,7 @@ export class ServerServices {
       metrics: options.metrics,
     });
     // 注入真实运行态判定：运行中的会话拒绝删除，避免截断活动事件流。
-    this.sessionArchive.setRunningChecker((id) => this.activeTurns.has(id));
+    this.sessionArchive.setRunningChecker((id) => this.isSessionRunning(id));
     this.workspaceChanges = new WorkspaceChanges({
       workspaceRoot,
       threadIds: () => this.threads.keys(),
@@ -346,7 +346,8 @@ export class ServerServices {
     this.rewinder = new SessionRewindService({
       events: (sessionId) => this.runtime.agent().eventsOf(sessionId),
       save: (sessionId, events) => this.options.config.storage.save(sessionId, events),
-      isRunning: (sessionId) => this.activeTurns.has(sessionId),
+      tryAcquire: (sessionId) => this.tryAcquireSession(sessionId),
+      release: (sessionId) => this.activeTurns.delete(sessionId),
     });
     // ── 控制室（2026-11-10）：三个只读服务，取值器与 contextUsage 同构（事件流 / 工具面 /
     // 工作区根都是实时 getter，支持运行时 workspace.switch）。装配顺序不敏感，但集中在此
@@ -372,7 +373,7 @@ export class ServerServices {
     this.contextCompaction = new ContextCompactionService({
       events: (threadId) => this.runtime.agent().eventsOf(threadId),
       save: (threadId, events) => options.config.storage.save(threadId, events),
-      isRunning: (threadId) => this.activeTurns.has(threadId),
+      isRunning: (threadId) => this.isSessionRunning(threadId),
       fragments: () => options.config.fragments ?? [],
       tools: () => this.visibleTools(),
       windowTokens: () => this.windows.of(options.config.model.name),
@@ -490,6 +491,18 @@ export class ServerServices {
    */
   async applyPluginProfile(profile: PluginProfile): Promise<ApplyProfileResult> {
     return this.plugins.applyProfile(profile);
+  }
+
+  /** 所有入口共用的运行态：显式操作锁与全部实际运行实例取并集。 */
+  public isSessionRunning(sessionId: string): boolean {
+    return this.activeTurns.has(sessionId) || this.runtime.runningSessionIds().includes(sessionId);
+  }
+
+  /** 同步取得会话操作权，检查与登记之间不得插入 await。 */
+  public tryAcquireSession(sessionId: string): boolean {
+    if (this.isSessionRunning(sessionId)) return false;
+    this.activeTurns.add(sessionId);
+    return true;
   }
 
   /**

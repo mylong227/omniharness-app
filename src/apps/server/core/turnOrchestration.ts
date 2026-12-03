@@ -29,10 +29,7 @@ export class TurnOrchestration {
    * @returns 线程结果（sessionId、本次回合事件等，见 threadResult）
    */
   public async createThread(params: Record<string, unknown>): Promise<unknown> {
-    await this.s.awaitPlugins();
-    const result = await this.s.runtime.agent().runTask(String(params['prompt'] ?? ''));
-    this.s.threads.set(result.sessionId, result.sessionId);
-    return this.threadResult(result);
+    return this.runTurn({ ...params, threadId: undefined });
   }
 
   /**
@@ -44,10 +41,9 @@ export class TurnOrchestration {
     await this.s.awaitPlugins();
     const threadId = String(params['threadId'] ?? '');
     // 与 turns.run 同一把单飞锁：threads.continue 也不能在跑着的会话上再起一回合。
-    if (threadId !== '' && this.s.activeTurns.has(threadId)) {
+    if (threadId !== '' && !this.s.tryAcquireSession(threadId)) {
       return { ok: false, error: 'session_running' };
     }
-    if (threadId !== '') this.s.activeTurns.add(threadId);
     try {
       const result = await this.s.runtime
         .agent()
@@ -65,6 +61,7 @@ export class TurnOrchestration {
    * @returns 线程结果（新分支 sessionId 与事件）
    */
   public async forkThread(params: Record<string, unknown>): Promise<unknown> {
+    await this.s.awaitPlugins();
     const result = await this.s.runtime
       .agent()
       .fork(String(params['threadId'] ?? ''), String(params['prompt'] ?? ''));
@@ -136,22 +133,21 @@ export class TurnOrchestration {
     const threadId = requestedThreadId === '' ? Id.id('sess') : requestedThreadId;
     // 单飞锁：同一 threadId 的第二个回合直接拒绝。没有它会两个回合各自 hydrate、
     // 各自在回合末全量覆盖写 ⇒ 后写者静默吃掉先写者的事件历史。
-    if (this.s.activeTurns.has(threadId)) {
+    if (!this.s.tryAcquireSession(threadId)) {
       return { ok: false, error: 'session_running' };
     }
-    const prompt = String(params['prompt'] ?? '');
-    const images = params['images'] as readonly ImageContent[] | undefined;
-    const files = params['files'] as readonly FileAttachment[] | undefined;
-    // 不串项目（2026-10-07 用户：「应该各自分离不要出现串项目」）：见 alignRuntimeWorkspace
-    // —— 工具用运行时根、UI/`fs.*` 用显示根，两者分叉即回合前重基（逐回合留痕见该方法内的日志）。
-    this.alignRuntimeWorkspace(threadId);
-    // 会话模式（UI「+」菜单的目标 / 计划 / 绘图）在此合成前置指令：
-    // 只改本回合的用户消息文本，不动系统提示词（系统提示词被缓存，改它会整体失效）。
-    // 无模式时 compose 原样返回 prompt，行为与旧版逐字节一致。
-    const effective = this.s.directives.compose(prompt, this.s.modes.get(threadId));
-    // 真实运行态跟踪：并行任务卡据此显示「运行中」，而非前端猜测。
-    this.s.activeTurns.add(threadId);
     try {
+      const prompt = String(params['prompt'] ?? '');
+      const images = params['images'] as readonly ImageContent[] | undefined;
+      const files = params['files'] as readonly FileAttachment[] | undefined;
+      // 不串项目（2026-10-07 用户：「应该各自分离不要出现串项目」）：见 alignRuntimeWorkspace
+      // —— 工具用运行时根、UI/`fs.*` 用显示根，两者分叉即回合前重基（逐回合留痕见该方法内的日志）。
+      this.alignRuntimeWorkspace(threadId);
+      // 会话模式（UI「+」菜单的目标 / 计划 / 绘图）在此合成前置指令：
+      // 只改本回合的用户消息文本，不动系统提示词（系统提示词被缓存，改它会整体失效）。
+      // 无模式时 compose 原样返回 prompt，行为与旧版逐字节一致。
+      const effective = this.s.directives.compose(prompt, this.s.modes.get(threadId));
+    // 真实运行态跟踪：并行任务卡据此显示「运行中」，而非前端猜测。
       // 显式给了 threadId 一律走 resume：服务端重启后 `threads` 缓存为空，但存档可能
       // 还在——若按「不在缓存就 runTask」处理，会用同一个 id 覆盖（清空）已有历史。
       // resume 空存档等价于新建（Agent 会补 session_meta），故两条路径都安全。
@@ -185,8 +181,8 @@ export class TurnOrchestration {
     if (threadId === '' || (text.trim() === '' && !hasAttachments)) {
       return { ok: false, error: AppText.t('threadId 与 text（或附件）都必填') };
     }
-    const agent = this.s.runtime.agent();
-    if (!agent.runningSessionIds().includes(threadId)) {
+    const agent = this.s.runtime.agentForSession(threadId);
+    if (agent === undefined) {
       return { ok: false, error: 'session_not_running', threadId };
     }
     const queued = agent.steering.enqueue(threadId, {
@@ -216,8 +212,8 @@ export class TurnOrchestration {
     if (threadId === '' || (prompt.trim() === '' && !hasAttachments)) {
       return { ok: false, error: AppText.t('threadId 与 prompt（或附件）都必填') };
     }
-    const agent = this.s.runtime.agent();
-    if (!agent.runningSessionIds().includes(threadId)) {
+    const agent = this.s.runtime.agentForSession(threadId);
+    if (agent === undefined) {
       return { ok: false, error: 'session_not_running', threadId };
     }
     const context = InterjectionClassifier.contextOf(await agent.eventsOf(threadId));

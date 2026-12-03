@@ -180,10 +180,13 @@ export class AppServer {
    */
   public async shutdown(): Promise<void> {
     this.automationScheduler?.stop();
-    const agent = this.services.runtime.agent();
-    agent.cancelCurrentRun('shutdown');
+    this.services.runtime.cancelAll('shutdown');
+    this.services.graphRuns.abortMatching('');
     const deadline = Date.now() + 5_000;
-    while (agent.runningSessionIds().length > 0 && Date.now() < deadline) {
+    while (
+      (this.services.runtime.runningSessionIds().length > 0 || this.services.activeTurns.size > 0) &&
+      Date.now() < deadline
+    ) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
     await this.services.plugins.shutdown();

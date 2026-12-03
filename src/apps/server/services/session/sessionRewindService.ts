@@ -20,8 +20,10 @@ export interface SessionRewindDeps {
   readonly events: (sessionId: string) => Promise<readonly SessionEvent[]>;
   /** 写回截断后的事件流。 */
   readonly save: (sessionId: string, events: readonly SessionEvent[]) => Promise<void>;
-  /** 该会话是否有回合在跑。 */
-  readonly isRunning: (sessionId: string) => boolean;
+  /** 同步取得与回合执行共用的会话锁；占用中返回 false。 */
+  readonly tryAcquire: (sessionId: string) => boolean;
+  /** 释放本操作取得的会话锁。 */
+  readonly release: (sessionId: string) => void;
 }
 
 /** 回退结果：成功给出保留/丢弃条数，失败给出可读原因。 */
@@ -55,9 +57,18 @@ export class SessionRewindService {
     if (keepEventId.trim() === '') {
       return { ok: false, error: AppText.t('缺少 keepEventId') };
     }
-    if (this.deps.isRunning(sessionId)) {
+    if (!this.deps.tryAcquire(sessionId)) {
       return { ok: false, error: AppText.t('该会话有回合正在运行：请先中止再回退') };
     }
+    try {
+      return await this.rewindLocked(sessionId, keepEventId);
+    } finally {
+      this.deps.release(sessionId);
+    }
+  }
+
+  /** 在调用方已持有会话锁的范围内读取并改写历史。 */
+  private async rewindLocked(sessionId: string, keepEventId: string): Promise<SessionRewindOutcome> {
     const events = await this.deps.events(sessionId);
     if (events.length === 0) {
       return { ok: false, error: `会话不存在或没有事件：${sessionId}` };

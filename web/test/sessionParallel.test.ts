@@ -13,7 +13,7 @@
 //
 // 直跑 `npx vitest run --project fast web/test/sessionParallel.test.ts`。
 import assert from 'node:assert/strict';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import type { AppHost, AppServices } from '../src/ui/controllers/AppController.ts';
 import type { SessionController } from '../src/ui/controllers/SessionController.ts';
 import type { TurnRunResult } from '../src/types/models.ts';
@@ -117,7 +117,7 @@ function makeController() {
     services as unknown as AppServices,
     sessions as unknown as SessionController,
   );
-  return { state, ctrl, runCalls, aborts, gates, detachView };
+  return { state, ctrl, runCalls, aborts, gates, detachView, api };
 }
 
 test('并行会话：切到另一个会话发送时立即开跑，不排队', async () => {
@@ -218,12 +218,15 @@ test('并行会话：新会话回合在跑时点「新建」再发一条，必�
   assert.strictEqual(runCalls.length, 2, '新会话必须立即开跑，不得进队列');
   assert.strictEqual((state.queuedMessages as unknown[]).length, 0, '不得入队');
   assert.strictEqual(runCalls[1]?.['prompt'], '会话 B 的第一条');
-  assert.strictEqual(runCalls[1]?.['threadId'], undefined, '新会话首条不带 threadId');
+  const a = String(runCalls[0]?.['threadId']);
+  const b = String(runCalls[1]?.['threadId']);
+  assert.ok(b.startsWith('sess_'), '新会话执行前必须确定 id');
+  assert.notEqual(a, b, '不同任务必须使用不同 id');
   assert.strictEqual(state.busy, true, '新会话自己的回合在跑');
   assert.strictEqual(state.streamOwnedByView, false, '两个回合重叠 ⇒ 不逐字');
 
-  gates[0]!.resolve({ threadId: 'sess_a' });
-  gates[1]!.resolve({ threadId: 'sess_b' });
+  gates[0]!.resolve({ threadId: a });
+  gates[1]!.resolve({ threadId: b });
   await first;
   await second;
   await flush();
@@ -238,22 +241,25 @@ test('并行会话：未取得 id 的 A 有待发消息时，新建 B 仍立即�
   detachView();
   state.currentThreadId = null;
   const second = ctrl.send('B 首条', [], []);
+  const a = String(runCalls[0]?.['threadId']);
+  const b = String(runCalls[1]?.['threadId']);
   assert.strictEqual(runCalls.length, 2);
   assert.strictEqual(runCalls[1]?.['prompt'], 'B 首条', '不得取走 A 的排队消息');
   await ctrl.send('B 续条', [], []);
-  gates[1]!.resolve({ threadId: 'sess_b' });
+  assert.deepEqual(ctrl.chatQueue.messagesForThread(b).map((item) => item.prompt), ['B 续条']);
+  gates[1]!.resolve({ threadId: b });
   await second;
   assert.strictEqual(runCalls[2]?.['prompt'], 'B 续条');
-  assert.strictEqual(runCalls[2]?.['threadId'], 'sess_b');
-  gates[2]!.resolve({ threadId: 'sess_b' });
+  assert.strictEqual(runCalls[2]?.['threadId'], b);
+  gates[2]!.resolve({ threadId: b });
   await flush();
-  gates[0]!.resolve({ threadId: 'sess_a' });
+  gates[0]!.resolve({ threadId: a });
   await first;
-  state.currentThreadId = 'sess_a';
+  state.currentThreadId = a;
   ctrl.queueDrain();
   assert.strictEqual(runCalls[3]?.['prompt'], 'A 续条', '后台 A 的消息应保留并绑定到 A');
-  assert.strictEqual(runCalls[3]?.['threadId'], 'sess_a');
-  gates[3]!.resolve({ threadId: 'sess_a' });
+  assert.strictEqual(runCalls[3]?.['threadId'], a);
+  gates[3]!.resolve({ threadId: a });
   await flush();
 });
 
@@ -275,20 +281,21 @@ test('新会话首回合失败后，剩余待发消息继续归属于同一个�
   const { state, ctrl, runCalls, gates } = makeController();
   state.currentThreadId = null;
   const first = ctrl.send('首条', [], []);
+  const id = String(runCalls[0]?.['threadId']);
   await ctrl.send('第二条', [], []);
   await ctrl.send('第三条', [], []);
   gates[0]!.reject(new Error('model unavailable'));
   await first;
   assert.strictEqual(runCalls[1]?.['prompt'], '第二条');
-  gates[1]!.resolve({ threadId: 'recovered' });
+  gates[1]!.resolve({ threadId: id });
   await flush();
   assert.strictEqual(runCalls[2]?.['prompt'], '第三条', '代数更新后不得遗失剩余队列');
-  assert.strictEqual(runCalls[2]?.['threadId'], 'recovered');
-  gates[2]!.resolve({ threadId: 'recovered' });
+  assert.strictEqual(runCalls[2]?.['threadId'], id);
+  gates[2]!.resolve({ threadId: id });
   await flush();
 });
 
-test('并行会话：新会话回合进行中被事件提前认领会话 id，发送仍按「本会话在跑」分流', async () => {
+test('并行会话：新会话发送前确定 id，插话仍按「本会话在跑」分流', async () => {
   // 实机回归（2026-11-29 chatQueueE2e 插话模式）：新会话发出后、turns.run 回执到达前，
   // 服务端推来的 thread.event 带 sessionId ⇒ 前端提前认领 currentThreadId。
   // 若只按会话 id 查在跑回合，就会把「正在生成」误判成「空闲」：插话变成并出第二个回合。
@@ -298,15 +305,69 @@ test('并行会话：新会话回合进行中被事件提前认领会话 id，�
   const first = ctrl.send('新会话第一条', [], []);
   await flush();
   assert.strictEqual(runCalls.length, 1);
-  assert.strictEqual(runCalls[0]?.['threadId'], undefined, '新会话首条不带 threadId');
+  const id = String(runCalls[0]?.['threadId']);
+  assert.equal(state.currentThreadId, id, '无需等待事件即可确定目标会话');
 
   // 事件提前认领：视图有了会话 id，但 turns.run 还没回执（回合仍在占位键上）。
-  state.currentThreadId = 'sess_adopted';
   state.chatMode = 'steer';
   await ctrl.send('补充一句', [], []);
   assert.strictEqual(runCalls.length, 1, '认领后不得并出第二个回合');
-  gates[0]!.resolve({ threadId: 'sess_adopted' });
+  gates[0]!.resolve({ threadId: id });
   await first;
   await flush();
   assert.strictEqual(state.busy, false);
+});
+
+test('新会话首个事件之前停止，只取消该任务，不发送全局停止参数', async () => {
+  const { state, ctrl, runCalls, aborts, gates, detachView } = makeController();
+  const first = ctrl.send('后台 A', [], []);
+  detachView();
+  state.currentThreadId = null;
+  const second = ctrl.send('新任务 B', [], []);
+  const b = String(runCalls[1]?.['threadId']);
+  ctrl.stop();
+  assert.deepEqual(aborts, [b]);
+  assert.equal(ctrl.runningCount(), 1, '后台 A 必须仍然运行');
+  gates[1]!.resolve({ threadId: b });
+  gates[0]!.resolve({ threadId: 't1' });
+  await Promise.all([first, second]);
+});
+
+test('没有 randomUUID 的远程 HTTP 环境仍可建立独立会话', async () => {
+  const crypto = globalThis.crypto;
+  vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  try {
+    const { state, ctrl, runCalls, gates } = makeController();
+    state.currentThreadId = null;
+    const pending = ctrl.send('remote task', [], []);
+    const id = String(runCalls[0]?.['threadId']);
+    assert.match(id, /^sess_[a-f0-9]{32}$/);
+    gates[0]!.resolve({ threadId: id });
+    await pending;
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('A 插话响应晚于切换 B 时，不得中断 B 或把消息送入 B 队列', async () => {
+  const { state, ctrl, runCalls, gates, detachView, api } = makeController();
+  const response = deferred<{ ok: boolean; action: string }>();
+  api.threads.interjectTurn = () => response.promise;
+  const first = ctrl.send('A', [], []);
+  state.chatMode = 'steer';
+  const interjection = ctrl.send('给 A 的追加指令', [], []);
+  detachView();
+  state.currentThreadId = 't2';
+  const second = ctrl.send('B', [], []);
+  response.resolve({ ok: true, action: 'interrupted' });
+  await interjection;
+  const queued = state.queuedMessages as { threadId: string; prompt: string }[];
+  assert.deepEqual(queued.map((item) => item.threadId), ['t1']);
+  assert.deepEqual(ctrl.chatQueue.messagesForThread('t2'), []);
+  gates[1]!.resolve({ threadId: 't2' });
+  await second;
+  assert.equal((state.events as unknown[]).length, 0, 'B 不得被标记中断');
+  assert.equal(runCalls.length, 2);
+  gates[0]!.resolve({ threadId: 't1' });
+  await first;
 });

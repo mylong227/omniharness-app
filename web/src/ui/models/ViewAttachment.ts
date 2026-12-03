@@ -29,6 +29,12 @@
 export class ViewAttachment {
   /** 当前代数（每次 detach 自增）。 */
   private count = 0;
+  /** 当前视图明确绑定的会话，不能由任意迟到事件认领。 */
+  private threadId: string | null = null;
+
+  public get expectedThreadId(): string | null {
+    return this.threadId;
+  }
 
   /**
    * 视图是否已从某条会话上"摘下来"。
@@ -63,8 +69,9 @@ export class ViewAttachment {
    * 两条路就都收敛到同一条判据：`epoch() !== 我记下的代数` ⇒ 我已经不是当前视图了。
    * @returns 本次视图代数（收尾时与之比对）
    */
-  public attach(): number {
+  public attach(threadId?: string): number {
     this.isDetached = false;
+    if (threadId !== undefined) this.threadId = threadId;
     this.count += 1;
     return this.count;
   }
@@ -76,5 +83,6 @@ export class ViewAttachment {
   public detach(): void {
     this.count += 1;
     this.isDetached = true;
+    this.threadId = null;
   }
 }

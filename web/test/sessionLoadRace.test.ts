@@ -149,7 +149,7 @@ test('② 新建会话后：被放弃会话的迟到事件不得被认领，新�
   ctrl.newSession();
   assert.strictEqual(state.currentThreadId, null);
   // 复现真实触发链：用户在新会话里发送 ⇒ ComposerController.send() 重新 attach（摘视图护栏失效）。
-  ctrl.viewAttachment.attach();
+  ctrl.viewAttachment.attach('t2');
   const late: TestEvent = { id: 'late-1', type: 'assistant', payload: { content: '旧回合收尾' }, sessionId: 't1' };
   // 事件载荷的 sessionId 不在 ThreadEvent 的静态类型里（老服务端兼容字段），测试按线上形态收窄。
   ctrl.handleEvent(late as unknown as ThreadEvent);
@@ -183,4 +183,30 @@ test('新建会话必须废弃尚未完成的历史加载，迟到响应不得�
   assert.strictEqual(state.busy, false);
   assert.strictEqual(ctrl.hasRemoteBusy(), false);
   assert.deepStrictEqual(navigations.map((route) => route.threadId), [null]);
+});
+
+test('连续新建后，未知旧任务的事件不能认领当前新会话', () => {
+  const { ctrl, state } = makeEnv(null, []);
+  ctrl.newSession();
+  ctrl.newSession();
+  ctrl.viewAttachment.attach('b');
+  ctrl.handleEvent({ id: 'late-a', type: 'user', sessionId: 'a' } as unknown as ThreadEvent);
+  assert.equal(state.currentThreadId, null);
+  assert.deepEqual([...state.events], []);
+  ctrl.handleEvent({ id: 'b-event', type: 'user', sessionId: 'b' } as unknown as ThreadEvent);
+  assert.equal(state.currentThreadId, 'b');
+  assert.deepEqual(state.events.map((event) => event.id), ['b-event']);
+});
+
+test('目标历史加载完成前，不把目标会话事件混入仍在显示的旧会话', async () => {
+  const { ctrl, state, gateFor } = makeEnv('a', ['a', 'b']);
+  ctrl.viewAttachment.attach('a');
+  const loading = ctrl.loadThread('b');
+  ctrl.handleEvent({ id: 'b-early', type: 'user', sessionId: 'b' } as unknown as ThreadEvent);
+  assert.equal(state.currentThreadId, 'a');
+  assert.deepEqual([...state.events], []);
+  gateFor('b').resolve({ items: [], hasMore: false });
+  await loading;
+  ctrl.handleEvent({ id: 'b-live', type: 'user', sessionId: 'b' } as unknown as ThreadEvent);
+  assert.deepEqual(state.events.map((event) => event.id), ['b-live']);
 });

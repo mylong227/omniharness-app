@@ -93,7 +93,7 @@ test(
 
       // ③ 第一条收尾 ⇒ 队列自动续发第二条。
       await cdp.evaluate(
-        "window.__RESOLVE_TURN__({ threadId:'s1', finalText:'第一条完成', steps:1 }); true",
+        "window.__RESOLVE_TURN__({ threadId:window.__RPC_CALLS__.find(function(call){ return call.method === 'turns.run'; }).params.threadId, finalText:'第一条完成', steps:1 }); true",
       );
       assert.ok(
         await cdp.waitFor(
@@ -145,7 +145,7 @@ test(
       // 没有它，插话没有可投递的目标（`turns.interject` 需要 threadId）。stub 不会自动推事件，
       // 这里补一条与真实流同形的事件，复现「首回合进行中插话」的真实前置条件。
       await cdp.evaluate(
-        "window.__PUSH__({ method:'thread.event', params:{ event:{ id:'e0', sessionId:'s1', type:'user', timestamp:0, payload:{ content:'第一条任务' } } } }); true",
+        "window.__PUSH__({ method:'thread.event', params:{ event:{ id:'e0', sessionId:window.__RPC_CALLS__.find(function(call){ return call.method === 'turns.run'; }).params.threadId, type:'user', timestamp:0, payload:{ content:'第一条任务' } } } }); true",
       );
       await new Promise((r) => setTimeout(r, 200));
 

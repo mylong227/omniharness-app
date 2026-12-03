@@ -6,6 +6,7 @@ import { test } from 'vitest';
 import type { AppHost, AppServices } from '../src/ui/controllers/AppController.ts';
 import type { SessionController } from '../src/ui/controllers/SessionController.ts';
 import type { AppRoute } from '../src/ui/models/Router.ts';
+import { ViewAttachment } from '../src/ui/models/ViewAttachment.ts';
 
 const { ApiClient } = await import('../src/core/ApiClient.ts');
 const { ComposerController } = await import('../src/ui/controllers/ComposerController.ts');
@@ -393,7 +394,10 @@ test('regenerate 无用户消息时仅轻提示、不发起请求', async () => 
   const ctrl = new ComposerController(
     host as unknown as AppHost,
     services as unknown as AppServices,
-    { async refreshSessions() {}, streamPhase() {}, hasRemoteBusy: () => false } as unknown as SessionController,
+    {
+      async refreshSessions() {}, streamPhase() {}, hasRemoteBusy: () => false,
+      viewAttachment: new ViewAttachment(),
+    } as unknown as SessionController,
   );
   await ctrl.regenerate();
   assert.strictEqual(api.runTurnCalls.length, 0);

@@ -86,12 +86,9 @@ export class AgentRuntimeHost {
    * `invalidateAgent()`，而 `turns.abort` 走的是 `this.runtime.agent()` —— 它会**新建**一个
    * Agent（`runningSessions` 为空），于是取消令牌找不到在跑的会话，停止按钮变成空操作，
    * 原回合继续跑到完成。故失效时把旧实例留在退役表里，取消时一并尝试。
-   * 上限 4：足够覆盖「切换几次配置后仍有一个长回合在跑」的现实场景，且不至于无限持有。
+   * 仍在执行的实例必须保留到收尾；空闲实例在访问列表时清理。
    */
-  private readonly retiredAgents: Agent[] = [];
-
-  /** 退役表上限（超出即淘汰最旧，运行中回合的窗口足够覆盖）。 */
-  private static readonly MAX_RETIRED_AGENTS = 4;
+  private retiredAgents: Agent[] = [];
   /** 图存储缓存（按工作区根懒建，invalidateGraph 失效）。 */
   private storeCache?: GraphStore | undefined;
   /** 子智能体端口集缓存（图运行复用）。 */
@@ -245,14 +242,27 @@ export class AgentRuntimeHost {
    * @returns 无返回值。
    */
   public invalidateAgent(): void {
-    if (this.agentCache !== undefined) {
+    if (this.agentCache !== undefined && this.hasSessions(this.agentCache)) {
       this.retiredAgents.push(this.agentCache);
-      while (this.retiredAgents.length > AgentRuntimeHost.MAX_RETIRED_AGENTS) {
-        this.retiredAgents.shift();
-      }
     }
     this.agentCache = undefined;
     this.runtimeCache = undefined;
+    this.agents();
+  }
+
+  /** 保留所有仍在执行的退役实例；只清理已空闲实例，不按数量丢弃取消句柄。 */
+  private agents(): readonly Agent[] {
+    this.retiredAgents = this.retiredAgents.filter((agent) => this.hasSessions(agent));
+    return [...(this.agentCache !== undefined ? [this.agentCache] : []), ...this.retiredAgents];
+  }
+
+  private hasSessions(agent: Agent): boolean {
+    return agent.runningSessionIds().length > 0 || agent.reservedSessionIds().length > 0;
+  }
+
+  /** 查找实际执行目标会话的实例，包含配置切换前的后台实例。 */
+  public agentForSession(sessionId: string): Agent | undefined {
+    return this.agents().find((agent) => agent.runningSessionIds().includes(sessionId));
   }
 
   /**
@@ -264,11 +274,9 @@ export class AgentRuntimeHost {
    */
   public runningSessionIds(): string[] {
     const ids = new Set<string>();
-    for (const agent of [
-      ...(this.agentCache !== undefined ? [this.agentCache] : []),
-      ...this.retiredAgents,
-    ]) {
+    for (const agent of this.agents()) {
       for (const id of agent.runningSessionIds()) ids.add(id);
+      for (const id of agent.reservedSessionIds()) ids.add(id);
     }
     return [...ids];
   }
@@ -301,10 +309,7 @@ export class AgentRuntimeHost {
    */
   public cancelAll(reason: 'user' | 'timeout' | 'shutdown', sessionId?: string): number {
     let touched = 0;
-    const targets = [
-      ...(this.agentCache !== undefined ? [this.agentCache] : []),
-      ...this.retiredAgents,
-    ];
+    const targets = this.agents();
     for (const agent of targets) {
       agent.cancelCurrentRun(reason, sessionId);
       touched += 1;

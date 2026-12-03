@@ -18,10 +18,15 @@ export class ThreadsApi {
     this.rpc = rpc;
   }
 
-  public runTurn(
+  public async runTurn(
     params: { threadId?: string; prompt: string; images?: { url?: string; data?: string; mediaType?: string }[]; files?: FileAttachment[] },
   ): Promise<TurnRunResult> {
-    return this.rpc('turns.run', params);
+    const result = await this.rpc<TurnRunResult>('turns.run', params);
+    if (result === undefined || result === null || typeof result !== 'object' || result['ok'] === false ||
+        typeof result.threadId !== 'string' || result.threadId === '') {
+      throw new Error(typeof result?.['error'] === 'string' ? result['error'] : 'Invalid turns.run result');
+    }
+    return result;
   }
   /**
    * 中断在跑回合：后端取消令牌中止在飞模型请求，turns.run 自然收尾。

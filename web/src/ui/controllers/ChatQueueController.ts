@@ -30,6 +30,8 @@ export interface ChatQueueControllerDeps {
   readonly isBusy: () => boolean;
   /** 当前视图代数：新会话没有 id 时仍能隔离各自的队列。 */
   readonly viewEpoch: () => number;
+  /** 同步视图身份，避免 React 的旧快照让新任务认领旧队列。 */
+  readonly threadId: () => string | null;
   /** 真正把一条排队消息交给回合执行体（由 ComposerController 注入）。 */
   readonly sendQueued: (message: QueuedMessage) => void;
 }
@@ -71,14 +73,19 @@ export class ChatQueueController {
     images: ImageAttachment[],
     files: FileAttachment[],
     priority: boolean,
+    owner?: { readonly threadId: string | null; readonly draftEpoch: number },
   ): void {
     if (prompt.trim() === '' && images.length + files.length === 0) return;
-    const threadId = this.threadId();
+    const threadId = owner === undefined ? this.threadId() : owner.threadId;
+    const draftEpoch = owner?.draftEpoch ?? this.deps.viewEpoch();
+    const ownsView = threadId === this.threadId() && draftEpoch === this.deps.viewEpoch();
     // 用户主动再发一条 = 重新开工：解除「停止」造成的暂停，避免新消息也跟着静默停住。
-    this.paused = false;
-    this.queue.enqueue({ prompt, images, files, threadId, priority, draftEpoch: this.deps.viewEpoch() });
+    if (ownsView) this.paused = false;
+    this.queue.enqueue({ prompt, images, files, threadId, priority, draftEpoch });
     this.sync();
-    this.deps.toast(t('已加入队列（{n} 条待发）', { n: this.messagesForThread(threadId).length }), 'info');
+    if (ownsView) {
+      this.deps.toast(t('已加入队列（{n} 条待发）', { n: this.messagesForThread(threadId).length }), 'info');
+    }
   }
 
   /**
@@ -188,6 +195,6 @@ export class ChatQueueController {
    * @returns 当前会话 id；新会话态为 null
    */
   private threadId(): string | null {
-    return this.deps.host.getState().currentThreadId || null;
+    return this.deps.threadId();
   }
 }
