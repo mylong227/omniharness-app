@@ -41,7 +41,10 @@ export class ServerAuthGuard {
   /**
    * @param token 期望令牌（空/未提供表示不启用鉴权；仅在回环绑定时允许）。
    */
-  public constructor(token?: string | undefined) {
+  public constructor(
+    token?: string | undefined,
+    private readonly bindHost: string = ServerAuthGuard.DEFAULT_HOST,
+  ) {
     this.token = (token ?? '').trim();
   }
 
@@ -112,8 +115,8 @@ export class ServerAuthGuard {
       return true;
     }
     // 浏览器跨源防线：本地服务的 RPC/WS 能驱动 agent，任意网页都能向 127.0.0.1 发请求。
-    // 无 Origin（CLI/curl）放行；有 Origin 则必须来自回环页面（http(s)://127.0.0.1 / localhost / [::1]）。
-    if (!ServerAuthGuard.originAllowed(request)) {
+    // CLI 可省略 Origin；浏览器必须与请求目标同源，预览端口不能共享主工作台权限。
+    if (!this.originAllowed(request)) {
       return false;
     }
     if (!this.enabled) {
@@ -140,18 +143,20 @@ export class ServerAuthGuard {
   /**
    * 校验请求的 `Origin`（仅在浏览器会带；无 Origin 视为非浏览器客户端）。
    * @param request 原始请求
-   * @returns 无 Origin 或 Origin 为回环 http(s) 页面时为 true
+   * @returns 无 Origin，或浏览器来源与主工作台目标完全一致时为 true
    */
-  private static originAllowed(request: IncomingMessage): boolean {
+  private originAllowed(request: IncomingMessage): boolean {
     const origin = request.headers['origin'];
     if (origin === undefined) return true;
     if (typeof origin !== 'string') return false;
     try {
-      const url = new URL(origin);
-      return (
-        (url.protocol === 'http:' || url.protocol === 'https:') &&
-        ServerAuthGuard.isLoopback(url.hostname)
-      );
+      const host = request.headers.host;
+      if (typeof host !== 'string' || host === '') return false;
+      const target = new URL('http://' + host);
+      if (target.username !== '' || target.password !== '' || target.pathname !== '/' || target.search !== '' || target.hash !== '') return false;
+      // 回环部署不能被任意 DNS 名称重绑定；非回环部署已强制要求令牌。
+      if (ServerAuthGuard.isLoopback(this.bindHost) && !ServerAuthGuard.isLoopback(target.hostname)) return false;
+      return new URL(origin).origin === target.origin;
     } catch {
       return false;
     }

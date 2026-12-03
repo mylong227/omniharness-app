@@ -152,7 +152,7 @@ function makeLineTransport(): { transport: Transport; dispose: () => void } {
  * @returns 句柄（run/close）。
  */
 export async function createOmniHarness(input: OmniHarnessInput = {}): Promise<OmniHarnessHandle> {
-  const workspaceRoot = resolve(input.workspace ?? process.cwd());
+  const workspaceRoot = resolve(input.config?.workspaceRoot ?? input.workspace ?? process.cwd());
   const pluginsDir = input.pluginsDir ?? join(OmniHome.dir(), 'plugins');
   const mode = resolveTransport(input);
   const basePorts = {
@@ -182,6 +182,7 @@ export async function createOmniHarness(input: OmniHarnessInput = {}): Promise<O
       eventBridge,
       pluginsDir,
       workspaceRoot,
+      displayConfig: { workspace: workspaceRoot },
       modules: input.modules,
       // 缺省**不**允许模型目录覆盖启动模型：嵌入方给的 `model`（缺省 MockModel）就是生效模型。
       // 否则 `resolveOverride()` 会读本机用户级配置（modelAdapter 非 mock 时）拿真实凭据构造
@@ -237,6 +238,7 @@ export async function createOmniHarness(input: OmniHarnessInput = {}): Promise<O
     transport,
     pluginsDir,
     workspaceRoot,
+    displayConfig: { workspace: workspaceRoot },
     modules: input.modules,
     // 同 http 模式：嵌入方的 model 即生效模型，缺省不许本机配置覆盖。
     modelOverrideEnabled: input.allowModelOverride === true,

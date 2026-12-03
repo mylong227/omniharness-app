@@ -81,6 +81,8 @@ export class HarnessSupervisor extends EventEmitter {
   private state: HarnessState = 'idle';
   private handle: HarnessHandle | undefined;
   private readyPath: string | undefined;
+  private startPromise: Promise<HarnessHandle> | undefined;
+  private stopPromise: Promise<void> | undefined;
   /** 本次启动以来的侧车输出（有界，够排障即可，不无限涨内存）。 */
   private readonly output: string[] = [];
 
@@ -111,7 +113,18 @@ export class HarnessSupervisor extends EventEmitter {
    * 启动并等待就绪。
    * @returns 就绪句柄。
    */
-  public async start(): Promise<HarnessHandle> {
+  public start(): Promise<HarnessHandle> {
+    if (this.startPromise !== undefined) return this.startPromise;
+    const operation = this.startOnce();
+    this.startPromise = operation;
+    const clear = (): void => {
+      if (this.startPromise === operation) this.startPromise = undefined;
+    };
+    void operation.then(clear, clear);
+    return operation;
+  }
+
+  private async startOnce(): Promise<HarnessHandle> {
     if (this.state === 'ready' && this.handle !== undefined) return this.handle;
     if (this.child !== undefined) await this.stop();
     if (!existsSync(this.options.entry)) {
@@ -157,6 +170,7 @@ export class HarnessSupervisor extends EventEmitter {
     this.pipe(child);
 
     child.once('error', (error) => {
+      if (this.child !== child) return;
       this.options.logger.write('main', `harness spawn error: ${error.message}`);
       if (this.state === 'starting') {
         this.state = 'crashed';
@@ -164,6 +178,7 @@ export class HarnessSupervisor extends EventEmitter {
       }
     });
     child.once('exit', (code, signal) => {
+      if (this.child !== child) return;
       const phase = this.state;
       const unexpected = phase === 'ready';
       this.options.logger.write(
@@ -199,6 +214,9 @@ export class HarnessSupervisor extends EventEmitter {
         probeTimeoutMs: config.readyzProbeTimeoutMs,
         retryIntervalMs: config.readyzRetryIntervalMs,
       });
+      if (this.child !== child || child.exitCode !== null || this.state !== 'starting') {
+        throw new Error('Harness 启动已取消');
+      }
       this.handle = { host: ready.host, port: ready.port, token, workspace: ready.workspace };
       this.state = 'ready';
       this.options.logger.write(
@@ -225,7 +243,18 @@ export class HarnessSupervisor extends EventEmitter {
    * 优雅停止；按配置等待后强杀，再按配置等待后树杀（Windows）。
    * @returns 无返回值。
    */
-  public async stop(): Promise<void> {
+  public stop(): Promise<void> {
+    if (this.stopPromise !== undefined) return this.stopPromise;
+    const operation = this.stopOnce();
+    this.stopPromise = operation;
+    const clear = (): void => {
+      if (this.stopPromise === operation) this.stopPromise = undefined;
+    };
+    void operation.then(clear, clear);
+    return operation;
+  }
+
+  private async stopOnce(): Promise<void> {
     const child = this.child;
     if (child === undefined) {
       this.state = 'idle';

@@ -156,7 +156,7 @@ export class HttpServer {
    * @param options 服务选项（app、bridge、webDir、metrics、workspaceRoot、host、authToken），同时作为参数属性持有为实例字段
    */
   public constructor(private readonly options: HttpServerOptions) {
-    this.guard = new ServerAuthGuard(options.authToken);
+    this.guard = new ServerAuthGuard(options.authToken, options.host ?? ServerAuthGuard.DEFAULT_HOST);
     // 运维限制（2026-10-30 数据化）：配置 > 环境变量 > defaults/limits.json 出厂值。
     // 解析失败（坏 env / 越界）在构造期**响亮失败**，绝不带着错口径起服务。
     this.limits = runtimeLimits.resolve(options.limits);

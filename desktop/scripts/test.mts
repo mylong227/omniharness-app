@@ -90,6 +90,7 @@ function bundle(entry: string, name: string, external: readonly string[] = [], a
 bundle('src/main/lib/args.ts', 'args');
 bundle('src/main/lib/ready.ts', 'ready');
 bundle('src/main/harnessSupervisor.ts', 'supervisor', ['electron']);
+bundle('src/main/app/HarnessOperationQueue.ts', 'harnessQueue');
 bundle('src/main/desktopState.ts', 'desktopState');
 bundle('src/main/config.ts', 'config');
 bundle('src/main/i18n/DesktopI18n.ts', 'i18n');
@@ -111,11 +112,62 @@ bundle('src/main/ipcGuards.ts', 'ipcGuards');
 
 const { parseLaunchArgs } = await import(pathToFileURL(join(out, 'args.cjs')).href);
 const { parseReadyInfo } = await import(pathToFileURL(join(out, 'ready.cjs')).href);
-const { buildHarnessEnv } = await import(pathToFileURL(join(out, 'supervisor.cjs')).href);
+const { buildHarnessEnv, HarnessSupervisor } = await import(pathToFileURL(join(out, 'supervisor.cjs')).href);
+const { HarnessOperationQueue } = await import(pathToFileURL(join(out, 'harnessQueue.cjs')).href);
 const { DesktopStateStore } = await import(pathToFileURL(join(out, 'desktopState.cjs')).href);
 const { DEFAULT_DESKTOP_CONFIG, loadDesktopConfig, formatCsp, CONFIG_WARNING_CODES } = await import(
   pathToFileURL(join(out, 'config.cjs')).href
 );
+
+test('HarnessOperationQueue：事务串行且失败后仍可执行下一项', async () => {
+  const queue = new HarnessOperationQueue();
+  const calls: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const first = queue.run(async () => { calls.push('start'); await gate; calls.push('end'); });
+  const second = queue.run(async () => { calls.push('next'); });
+  await Promise.resolve();
+  assert.deepEqual(calls, ['start']);
+  release();
+  await Promise.all([first, second]);
+  assert.deepEqual(calls, ['start', 'end', 'next']);
+  await assert.rejects(queue.run(async () => { throw new Error('expected'); }));
+  assert.equal(await queue.run(async () => 'ready'), 'ready');
+});
+
+test('HarnessSupervisor：并发 start 共用一次启动，并发 stop 不丢失句柄', async () => {
+  const directory = mkScratch('harness-concurrent-');
+  const entry = join(directory, 'fake-harness.mjs');
+  writeFileSync(entry, [
+    "import { createServer } from 'node:http';",
+    "import { writeFileSync } from 'node:fs';",
+    "const server = createServer((_req, res) => { res.writeHead(200); res.end('ok'); });",
+    "server.listen(0, '127.0.0.1', () => writeFileSync(process.env.OMNI_READY_FILE, JSON.stringify({ protocol:1, pid:process.pid, host:'127.0.0.1', port:server.address().port, workspace:process.cwd(), apiVersion:'test', harnessVersion:'test', startedAt:new Date().toISOString() })));",
+    "process.stdin.on('data', () => process.exit(0));",
+    "setTimeout(() => process.exit(2), 5000).unref();",
+  ].join('\n'));
+  const supervisor = new HarnessSupervisor({
+    workspace: directory, entry, node: process.execPath, runDir: join(directory, 'run'),
+    modelDir: join(directory, 'models'), vectorDir: join(directory, 'vectors'),
+    logger: { write() {} }, config: { ...DEFAULT_DESKTOP_CONFIG.harness,
+      readyTimeoutMs: 3000, readyPollIntervalMs: 10, readyzTimeoutMs: 1000,
+      stopGraceMs: 1000, killGraceMs: 500 },
+  });
+  try {
+    const first = supervisor.start();
+    const second = supervisor.start();
+    assert.equal(first, second);
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a, b);
+    assert.equal(supervisor.getState(), 'ready');
+    assert.equal(supervisor.current(), a);
+    await Promise.all([supervisor.stop(), supervisor.stop()]);
+    assert.equal(supervisor.getState(), 'idle');
+    assert.equal(supervisor.current(), undefined);
+  } finally {
+    await supervisor.stop();
+  }
+});
 const { DesktopI18n } = await import(pathToFileURL(join(out, 'i18n.cjs')).href);
 const { DESKTOP_MESSAGES } = await import(pathToFileURL(join(out, 'messages.cjs')).href);
 const { StartupMarker } = await import(pathToFileURL(join(out, 'startup.cjs')).href);

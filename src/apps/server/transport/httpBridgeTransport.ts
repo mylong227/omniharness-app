@@ -88,8 +88,10 @@ export class HttpBridgeTransport implements Transport {
 
   /** 入站消息回调（AppServer 注册的处理器）。 */
   private callback: ((message: RpcMessage) => void) | undefined;
-  /** 等待响应的请求表：请求 id → 收尾通道（本传输只用成功通道，见 send）。 */
+  /** 等待响应的请求表：服务端内部 id → 所属客户端的收尾通道。 */
   private readonly pending = new PendingRequests<number | string, RpcMessage>();
+  /** 服务端内部编号，不能直接使用各客户端独立递增的请求 id。 */
+  private requestSequence = 0;
   /**
    * SSE 扇出器（连接集合 / 背压 / `thread.event` 重放历史，2026-10-21 抽离）。
    *
@@ -195,7 +197,7 @@ export class HttpBridgeTransport implements Transport {
    */
   public send(message: RpcMessage): void {
     if ('id' in message && message.id !== undefined) {
-      // 只有「谁来兑现这个响应」这一条通道：本传输的在途请求按契约必被上层回写（无超时/拒绝通道）。
+      // 上层回包使用内部编号，只能兑现最初登记的那一个请求。
       this.pending.settle(message.id, message);
       return;
     }
@@ -312,13 +314,13 @@ export class HttpBridgeTransport implements Transport {
   /**
    * 分发请求并等待响应。
    *
-   * 必须带超时（2026-09-26 审计 S15）：原实现只登记 `{resolve}`、既无超时也无拒绝通道，
-   * 而对端可自选 JSON-RPC id —— 重复 id 会覆盖 `PendingRequests` 里的旧条目，使**先到的那条**
-   * 永远等不到答复（HTTP 侧连接悬挂、条目泄漏）。超时把它收敛为一条可解释的错误响应。
+   * 每个入站调用分配独立的内部编号，回包时还原原客户端 id。
+   * 超时只用于上层未响应的请求，不能代替跨客户端的编号隔离。
    * @param message 入站 RPC 请求。
    * @returns 上层处理完成后回写的响应消息。
    */
   private handleRequest(message: RpcRequest): Promise<RpcMessage> {
+    const internalId = ++this.requestSequence;
     return new Promise<RpcMessage>((resolve, reject) => {
       // 预算**按方法**取：普通 RPC 60s（防悬挂/泄漏），长任务 RPC（turns.run 等同步等 agent 的）30min
       // —— 一刀切 60s 会在回合仍在正常推进时报错（详见 LONG_REQUEST_TIMEOUT_MS 的说明）。
@@ -327,8 +329,8 @@ export class HttpBridgeTransport implements Transport {
         ? (this.timeouts.longMs ?? HttpBridgeTransport.LONG_REQUEST_TIMEOUT_MS)
         : (this.timeouts.normalMs ?? HttpBridgeTransport.REQUEST_TIMEOUT_MS);
       this.pending.register(
-        message.id,
-        { resolve, reject },
+        internalId,
+        { resolve: (response) => resolve({ ...response, id: message.id }), reject },
         {
           ms,
           onTimeout: (handlers) => {
@@ -336,7 +338,7 @@ export class HttpBridgeTransport implements Transport {
           },
         },
       );
-      this.callback?.(message);
+      this.callback?.({ ...message, id: internalId });
     });
   }
 

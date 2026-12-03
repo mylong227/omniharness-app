@@ -14,6 +14,7 @@ import { DesktopDialogs } from './app/DesktopDialogs.ts';
 import { resolveAppUserModelId } from './app/AppUserModel.ts';
 import { DeepLinkRouter } from './app/DeepLinkRouter.ts';
 import { HarnessRestartPolicy } from './app/HarnessRestartPolicy.ts';
+import { HarnessOperationQueue } from './app/HarnessOperationQueue.ts';
 import { HarnessStartFailure } from './app/HarnessStartFailure.ts';
 import { SecondaryWindows } from './app/SecondaryWindows.ts';
 import { SmokeHarness, type SmokeReport } from './app/SmokeHarness.ts';
@@ -66,6 +67,8 @@ interface AppContext {
   updates: UpdateService;
   tray: TrayService | null;
   quitting: boolean;
+  /** 侧车收尾完成后，才允许自动更新触发的最终退出。 */
+  shutdownComplete: boolean;
   /** 原生壳文案（中/英）。 */
   i18n: DesktopI18n;
   /** 原生对话框统一入口。 */
@@ -73,6 +76,7 @@ interface AppContext {
 }
 
 let context: AppContext | null = null;
+const harnessOperations = new HarnessOperationQueue();
 
 /** 深链路由（待处理 URL 由类持有，不再用全局变量）。 */
 const deepLinks = new DeepLinkRouter({
@@ -221,8 +225,9 @@ function run(): void {
   app.on('before-quit', (event) => {
     globalShortcut.unregisterAll();
     secondary.closeAll();
-    if (context === null || context.quitting) return;
+    if (context === null || context.shutdownComplete) return;
     event.preventDefault();
+    if (context.quitting) return;
     context.quitting = true;
     void shutdownAndExit(context);
   });
@@ -306,7 +311,8 @@ async function bootstrap(): Promise<void> {
     async () => {
       if (context === null) return;
       context.quitting = true;
-      await context.supervisor?.stop().catch(() => undefined);
+      await harnessOperations.run(async () => { await context?.supervisor?.stop(); }).catch(() => undefined);
+      context.shutdownComplete = true;
     },
     config.update,
   );
@@ -321,6 +327,7 @@ async function bootstrap(): Promise<void> {
     updates,
     tray: null,
     quitting: false,
+    shutdownComplete: false,
     i18n,
     dialogs,
   };
@@ -453,7 +460,7 @@ async function bootstrap(): Promise<void> {
 
   startup.mark('harness.start');
   try {
-    const handle = await supervisor.start();
+    const handle = await harnessOperations.run(() => supervisor.start());
     context.handle = handle;
     startup.mark('harness.ready');
     attachHarness({ session: session.defaultSession, security: config.security, handle, window, secondary });
@@ -563,8 +570,12 @@ async function chooseWorkspace(): Promise<void> {
  * @returns 无返回值。
  */
 async function switchWorkspace(path: string): Promise<void> {
+  return harnessOperations.run(() => switchWorkspaceLocked(path));
+}
+
+async function switchWorkspaceLocked(path: string): Promise<void> {
   const ctx = context;
-  if (ctx === null) return;
+  if (ctx === null || ctx.quitting) return;
   let absolute: string;
   try {
     absolute = assertDirectory(path);
@@ -609,8 +620,12 @@ async function switchWorkspace(path: string): Promise<void> {
  * @returns 无返回值。
  */
 async function restartHarness(): Promise<void> {
+  return harnessOperations.run(() => restartHarnessLocked());
+}
+
+async function restartHarnessLocked(): Promise<void> {
   const ctx = context;
-  if (ctx === null) return;
+  if (ctx === null || ctx.quitting) return;
   ctx.logger.write('main', 'restart harness requested');
   await ctx.supervisor?.stop();
   try {
@@ -810,7 +825,7 @@ async function runSmoke(hiddenLaunch: boolean): Promise<void> {
 /** 停止 Harness 并退出。 */
 async function shutdownAndExit(ctx: AppContext): Promise<void> {
   ctx.logger.write('main', 'shutting down');
-  await ctx.supervisor?.stop().catch(() => undefined);
+  await harnessOperations.run(async () => { await ctx.supervisor?.stop(); }).catch(() => undefined);
   ctx.logger.close();
   app.exit(0);
 }

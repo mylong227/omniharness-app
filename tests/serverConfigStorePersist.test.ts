@@ -30,6 +30,18 @@ function storeOf(): { store: ServerConfigStore; file: string; home: string } {
   return { store, file: join(home, '.omniharness', 'omniharness.json'), home };
 }
 
+test('配置校验失败不会改变自动审批开关，合法更新才提交', async () => {
+  const { store } = storeOf();
+  await assert.rejects(store.update({ autoApprove: true, costBudgetSoftRatio: 1.5 }));
+  assert.equal(store.autoApprove, false);
+  await store.update({ autoApprove: true });
+  assert.equal(store.autoApprove, true);
+  await assert.rejects(store.update({ autoApprove: false, modelCircuitBreaker: 'invalid' }));
+  assert.equal(store.autoApprove, true);
+  await store.update({ autoApprove: false });
+  assert.equal(store.autoApprove, false);
+});
+
 const NOOP_PRESET = { id: 'mock', adapter: 'mock', label: 'x', baseUrl: '', defaultModel: 'm', needsKey: false } as unknown as ProviderPreset;
 
 const sectionOf = (file: Record<string, unknown>, group: string): Record<string, unknown> =>

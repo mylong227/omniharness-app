@@ -373,7 +373,8 @@ export class ServerServices {
     this.contextCompaction = new ContextCompactionService({
       events: (threadId) => this.runtime.agent().eventsOf(threadId),
       save: (threadId, events) => options.config.storage.save(threadId, events),
-      isRunning: (threadId) => this.isSessionRunning(threadId),
+      tryAcquire: (threadId) => this.tryAcquireSession(threadId),
+      release: (threadId) => { this.activeTurns.delete(threadId); },
       fragments: () => options.config.fragments ?? [],
       tools: () => this.visibleTools(),
       windowTokens: () => this.windows.of(options.config.model.name),

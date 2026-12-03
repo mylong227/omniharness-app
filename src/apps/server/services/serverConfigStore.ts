@@ -204,9 +204,6 @@ export class ServerConfigStore {
    */
   public async update(params: Record<string, unknown>): Promise<unknown> {
     const aa = params['autoApprove'];
-    if (aa === true || aa === false) {
-      this.auto = aa;
-    }
     const patch: Record<string, unknown> = {};
     const cleared: string[] = [];
     for (const key of PERSISTABLE_KEYS) {
@@ -249,6 +246,7 @@ export class ServerConfigStore {
       this.clearedKeys = [];
       AppText.setLocale(next.locale ?? 'zh');
     }
+    if (aa === true || aa === false) this.auto = aa;
     this.deps.onChanged();
     return { ok: true, saved: this.path, autoApprove: this.auto };
   }
