@@ -45,6 +45,8 @@ export class SessionController {
   private refreshGeneration = 0;
   /** 完整列表请求被新刷新替代时，保留归档读取意图，直到最新完整响应生效。 */
   private refreshArchived = false;
+  /** 完整读取中等待 React 提交的归档行；对象引用用于确认交付，不依赖渲染时机。 */
+  private archivedDelivery: SessionEntry[] | null = null;
   /**
    * 打开「正在运行」的会话时记录的线程 id：此刻的 busy 属于**远端回合**（不是本页面发起的
    * runRound），它的自然收尾没有人写本地 busy:false。`refreshSessions` 看到 `sessions.list`
@@ -207,6 +209,13 @@ export class SessionController {
    * @returns 异步完成
    */
   public async refreshSessions(includeArchived = false): Promise<void> {
+    if (this.archivedDelivery !== null) {
+      const committedRows = new Set(this.host.getState().sessions);
+      if (this.archivedDelivery.every((row) => committedRows.has(row))) {
+        this.refreshArchived = false;
+        this.archivedDelivery = null;
+      }
+    }
     if (includeArchived) this.refreshArchived = true;
     const requestedArchived = this.refreshArchived;
     const generation = ++this.refreshGeneration;
@@ -220,7 +229,6 @@ export class SessionController {
           : {}),
       });
       if (generation !== this.refreshGeneration || scope !== SessionsScope.read()) return;
-      if (requestedArchived) this.refreshArchived = false;
       const fromDisk: SessionEntry[] = r.sessions.map((s) => ({
         id: s.sessionId,
         label: s.label || s.sessionId,
@@ -236,6 +244,7 @@ export class SessionController {
         archived: s.archived === true,
         pinned: s.pinned === true,
       }));
+      if (requestedArchived) this.archivedDelivery = fromDisk.filter((row) => row.archived);
       this.host.patch((s) => generation === this.refreshGeneration
         ? { sessions: this.services.reducers.mergeSessions(s.sessions, fromDisk) } : {});
       // 后台回合完成提醒（2026-11-17 粘性批次）：运行态 true→false 的下降沿补一条站内 toast。

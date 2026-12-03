@@ -12,7 +12,7 @@ class SessionHarness {
   } as unknown as AppState;
   public readonly controller: SessionController;
   public readonly requests: { includeArchived: boolean }[] = [];
-  private readonly pending: ((result: { sessions: { sessionId: string; label: string; running: boolean }[] }) => void)[] = [];
+  private readonly pending: ((result: { sessions: { sessionId: string; label: string; running: boolean; archived?: boolean }[] }) => void)[] = [];
 
   private readonly patches: (() => void)[] = [];
 
@@ -41,8 +41,8 @@ class SessionHarness {
     this.controller.viewAttachment.attach(id);
   }
 
-  public resolve(index: number, id: string, running: boolean): void {
-    this.pending[index]!({ sessions: [{ sessionId: id, label: id, running }] });
+  public resolve(index: number, id: string, running: boolean, archived = false): void {
+    this.pending[index]!({ sessions: [{ sessionId: id, label: id, running, archived }] });
   }
 }
 
@@ -138,4 +138,24 @@ test('加载另一在跑会话的历史时也丢弃旧视图待刷文本', async
   harness.controller.streamPhase('flush');
   assert.equal(harness.state.currentThreadId, 'B');
   assert.equal(harness.state.streamText, 'B-only');
+});
+
+
+test('完整列表已返回但 React 尚未提交时，后续快刷仍保留归档读取意图', async () => {
+  const harness = new SessionHarness('viewer', true);
+  const full = harness.controller.refreshSessions(true);
+  harness.resolve(0, 'archive', false, true);
+  await full;
+  const quick = harness.controller.refreshSessions(false);
+  assert.equal(harness.requests[1]?.includeArchived, true);
+  harness.resolve(1, 'archive', false, true);
+  await quick;
+  harness.commit();
+  assert.deepEqual(harness.state.sessions.map((row) => ({ id: row.id, archived: row.archived })), [{ id: 'archive', archived: true }]);
+  const next = harness.controller.refreshSessions(false);
+  assert.equal(harness.requests[2]?.includeArchived, false);
+  harness.resolve(2, 'latest', false);
+  await next;
+  harness.commit();
+  assert.equal(harness.state.sessions.some((row) => row.id === 'archive' && row.archived), true);
 });
