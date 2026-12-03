@@ -230,6 +230,33 @@ test('并行会话：新会话回合在跑时点「新建」再发一条，必�
   assert.strictEqual(state.busy, false);
 });
 
+test('并行会话：未取得 id 的 A 有待发消息时，新建 B 仍立即执行自己的消息', async () => {
+  const { state, ctrl, runCalls, gates, detachView } = makeController();
+  state.currentThreadId = null;
+  const first = ctrl.send('A 首条', [], []);
+  await ctrl.send('A 续条', [], []);
+  detachView();
+  state.currentThreadId = null;
+  const second = ctrl.send('B 首条', [], []);
+  assert.strictEqual(runCalls.length, 2);
+  assert.strictEqual(runCalls[1]?.['prompt'], 'B 首条', '不得取走 A 的排队消息');
+  await ctrl.send('B 续条', [], []);
+  gates[1]!.resolve({ threadId: 'sess_b' });
+  await second;
+  assert.strictEqual(runCalls[2]?.['prompt'], 'B 续条');
+  assert.strictEqual(runCalls[2]?.['threadId'], 'sess_b');
+  gates[2]!.resolve({ threadId: 'sess_b' });
+  await flush();
+  gates[0]!.resolve({ threadId: 'sess_a' });
+  await first;
+  state.currentThreadId = 'sess_a';
+  ctrl.queueDrain();
+  assert.strictEqual(runCalls[3]?.['prompt'], 'A 续条', '后台 A 的消息应保留并绑定到 A');
+  assert.strictEqual(runCalls[3]?.['threadId'], 'sess_a');
+  gates[3]!.resolve({ threadId: 'sess_a' });
+  await flush();
+});
+
 test('并行会话：同一会话在跑时发送仍旧排队（不得并出第二个回合）', async () => {
   const { state, ctrl, runCalls, gates } = makeController();
   const first = ctrl.send('任务一', [], []);
@@ -242,6 +269,23 @@ test('并行会话：同一会话在跑时发送仍旧排队（不得并出第�
   await flush();
   assert.strictEqual(runCalls.length, 2, '收尾后续发队列（同一会话串行）');
   gates[1]!.resolve({ threadId: 't1' });
+});
+
+test('新会话首回合失败后，剩余待发消息继续归属于同一个任务', async () => {
+  const { state, ctrl, runCalls, gates } = makeController();
+  state.currentThreadId = null;
+  const first = ctrl.send('首条', [], []);
+  await ctrl.send('第二条', [], []);
+  await ctrl.send('第三条', [], []);
+  gates[0]!.reject(new Error('model unavailable'));
+  await first;
+  assert.strictEqual(runCalls[1]?.['prompt'], '第二条');
+  gates[1]!.resolve({ threadId: 'recovered' });
+  await flush();
+  assert.strictEqual(runCalls[2]?.['prompt'], '第三条', '代数更新后不得遗失剩余队列');
+  assert.strictEqual(runCalls[2]?.['threadId'], 'recovered');
+  gates[2]!.resolve({ threadId: 'recovered' });
+  await flush();
 });
 
 test('并行会话：新会话回合进行中被事件提前认领会话 id，发送仍按「本会话在跑」分流', async () => {

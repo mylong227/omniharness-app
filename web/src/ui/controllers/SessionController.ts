@@ -471,6 +471,8 @@ export class SessionController {
 
   /** 新建会话：清空线程与回合态。 @returns 无 */
   public newSession(): void {
+    // 新建同样会替换当前视图：此前 loadThread 的迟到结果不得把旧会话恢复回来。
+    this.loadGeneration += 1;
     // 立刻摘视图：此后该回合迟到的收尾 / 流式事件都不该回到这个新视图（见 ViewAttachment）。
     this.viewAttachment.detach();
     // 记下被放弃的会话：新会话里再发送会重新 attach，届时只能靠 id 拦住旧会话的迟到事件。

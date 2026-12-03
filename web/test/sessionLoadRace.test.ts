@@ -169,3 +169,18 @@ test('② 新建会话后：被放弃会话的迟到事件不得被认领，新�
     '新会话事件必须正常进入视图',
   );
 });
+
+test('新建会话必须废弃尚未完成的历史加载，迟到响应不得恢复旧会话', async () => {
+  const { ctrl, state, gateFor, navigations } = makeEnv('t1', ['t1']);
+  const loading = ctrl.loadThread('t1');
+  // 让加载进入 getThread 的等待点，再模拟用户点「新建」。
+  await Promise.resolve();
+  ctrl.newSession();
+  gateFor('t1').resolve({ items: [{ id: 'old', type: 'assistant' }], hasMore: false });
+  await loading;
+  assert.strictEqual(state.currentThreadId, null);
+  assert.deepStrictEqual(state.events, []);
+  assert.strictEqual(state.busy, false);
+  assert.strictEqual(ctrl.hasRemoteBusy(), false);
+  assert.deepStrictEqual(navigations.map((route) => route.threadId), [null]);
+});

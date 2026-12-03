@@ -223,9 +223,7 @@ function sessionActiveMsOf(s: AppState): number | undefined {
 function chatQueueViewOf(ctrl: AppController, s: AppState): ChatQueueView {
   return {
     mode: s.chatMode,
-    items: s.queuedMessages.filter(
-      (item) => item.threadId === null || item.threadId === s.currentThreadId,
-    ),
+    items: ctrl.composer.chatQueue.messagesForThread(s.currentThreadId),
     paused: s.queuePaused,
     busy: s.busy,
     onRemove: (id: string) => ctrl.composer.chatQueue.action('remove', id),

@@ -32,15 +32,15 @@ test('会话隔离：A 会话的排队不会被 B 会话取走（也不在 B 的
   const q = new ChatMessageQueue();
   q.enqueue(input('给 A', 'tA'));
   q.enqueue(input('给 B', 'tB'));
-  // 未创建会话时入队（null）对任何会话可见——首条消息建会话的场景。
+  // 未创建会话的消息不能成为任意已存在会话的通用消息。
   q.enqueue(input('无主', null));
   assert.deepStrictEqual(
     q.forThread('tA').map((m) => m.prompt),
-    ['给 A', '无主'],
+    ['给 A'],
   );
   assert.strictEqual(q.takeNext('tA')?.prompt, '给 A');
-  assert.strictEqual(q.takeNext('tA')?.prompt, '无主');
   assert.strictEqual(q.takeNext('tA'), null);
+  assert.strictEqual(q.takeNext(null)?.prompt, '无主');
   assert.deepStrictEqual(
     q.forThread('tB').map((m) => m.prompt),
     ['给 B'],
@@ -69,6 +69,18 @@ test('删除 / 置顶 / 清空只作用于目标项与当前会话', () => {
     ['B1'],
     '别的会话的项必须留下',
   );
+});
+
+test('未取得 id 的消息按视图隔离，认领和清空不影响其他新会话', () => {
+  const q = new ChatMessageQueue();
+  q.enqueue({ ...input('A 待发', null), draftEpoch: 1 });
+  q.enqueue({ ...input('B 待发', null), draftEpoch: 2 });
+  assert.deepStrictEqual(q.forThread(null, 2).map((item) => item.prompt), ['B 待发']);
+  assert.deepStrictEqual(q.forThread('other'), []);
+  q.bindDraft(1, 'a');
+  assert.deepStrictEqual(q.forThread('a').map((item) => item.prompt), ['A 待发']);
+  assert.strictEqual(q.clear(null, 2), 1);
+  assert.strictEqual(q.takeNext('a')?.prompt, 'A 待发');
 });
 
 test('队列项保留多模态附件：图片 / 视频 GIF / 文件 / 链接都随项带走', () => {

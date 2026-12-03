@@ -94,6 +94,7 @@ export class ComposerController {
       // 同步登记字段（hasRemoteBusy），不读 state.busy——它经 React setState 异步提交，
       // 本地回合 finally 里同步 drain 时读到的还是本回合刚要清掉的旧值（2026-11-17 实测回归）。
       isBusy: () => this.runForView() !== undefined || this.sessions.hasRemoteBusy(),
+      viewEpoch: () => this.sessions.viewAttachment.epoch(),
       // 续发复用同一个回合执行体（队列只决定"发哪一条"，不自己碰 RPC）。
       sendQueued: (message) => {
         void this.runRound(message.prompt, [...message.images], [...message.files]).catch(() => {
@@ -286,7 +287,9 @@ export class ComposerController {
     // 记下"这一回合属于哪个视图"：用户若在回合进行中点「+ 新建」或切走，代数会变，
     // 收尾就不得把旧会话拽回视图（真机实测："新建会话无反应"就是这个原因）。
     // 视图状态对象归 SessionController 所有（摘 / 挂同源，避免两处各改一半），这里只借代数比对。
+    const previousEpoch = this.sessions.viewAttachment.epoch();
     const epoch = this.sessions.viewAttachment.attach();
+    this.queueController.onRoundStarted(previousEpoch, epoch, currentThreadId);
     const run: ComposerRun = {
       key,
       threadId: currentThreadId,
@@ -308,6 +311,7 @@ export class ComposerController {
       const res = await this.services.api.threads.runTurn(params);
       // 服务端给新会话分配了 id：把登记改到真实 id 上，收尾/停止/忙碌态才对得上。
       if (run.threadId === null && res.threadId) {
+        this.queueController.bindDraft(run.epoch, res.threadId);
         run.threadId = res.threadId;
         if (this.newRunKey === run.key) this.newRunKey = null;
         this.runs.delete(run.key);

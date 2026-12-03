@@ -12,7 +12,7 @@
 //
 // 队列入队时记下**当时的会话 id**（`threadId: null` 表示"会话尚未创建"）。只有当前会话
 // 匹配的项才会被发送：否则在 A 会话排队的消息会在用户切到 B 后被发进 B——那是数据串台。
-// `null` 的项视为"任何会话都可发"（首条消息建会话的场景）。
+// 未取得 id 的消息按发起视图代数隔离；拿到 id 后显式绑定，不作为任意会话的通用消息。
 
 import type { FileAttachment } from '../../types/models.ts';
 import { extractUrls } from '../textUtils.ts';
@@ -41,6 +41,8 @@ export interface QueuedMessage {
   readonly files: readonly FileAttachment[];
   /** 入队时的会话 id（null=会话尚未创建）。 */
   readonly threadId: string | null;
+  /** 尚未取得会话 id 时所属的视图代数；只对该代视图可见。 */
+  readonly draftEpoch?: number;
   /** 入队时刻（ms）。 */
   readonly createdAt: number;
   /** 是否插队（插话模式判定"无关"时排到队首，优先于还在排队的旧消息）。 */
@@ -57,6 +59,8 @@ export interface EnqueueInput {
   readonly files: readonly FileAttachment[];
   /** 提交时的会话 id（null=尚未创建）。 */
   readonly threadId: string | null;
+  /** 新会话所属视图代数（拿到正式 id 后通过 bindDraft 绑定）。 */
+  readonly draftEpoch?: number;
   /** 是否插队（默认 false）。 */
   readonly priority?: boolean;
 }
@@ -121,6 +125,9 @@ export class ChatMessageQueue {
       images: [...input.images],
       files: [...input.files],
       threadId: input.threadId,
+      ...(input.threadId === null && input.draftEpoch !== undefined
+        ? { draftEpoch: input.draftEpoch }
+        : {}),
       createdAt: now,
       priority: input.priority === true,
     };
@@ -138,21 +145,23 @@ export class ChatMessageQueue {
   }
 
   /**
-   * 当前会话可见的队列项（`threadId: null` 的项对所有会话可见）。
+   * 当前会话可见的队列项；未绑定消息只属于发起它的视图。
    * @param threadId 当前会话 id（null=新会话态）
+   * @param draftEpoch 当前视图代数
    * @returns 过滤后的队列项
    */
-  public forThread(threadId: string | null): readonly QueuedMessage[] {
-    return this.items.filter((item) => ChatMessageQueue.belongsTo(item, threadId));
+  public forThread(threadId: string | null, draftEpoch?: number): readonly QueuedMessage[] {
+    return this.items.filter((item) => ChatMessageQueue.belongsTo(item, threadId, draftEpoch));
   }
 
   /**
    * 取出当前会话的下一条（FIFO，队首优先）并从队列移除。
    * @param threadId 当前会话 id（null=新会话态）
+   * @param draftEpoch 当前视图代数
    * @returns 下一条；无匹配项时 null
    */
-  public takeNext(threadId: string | null): QueuedMessage | null {
-    const index = this.items.findIndex((item) => ChatMessageQueue.belongsTo(item, threadId));
+  public takeNext(threadId: string | null, draftEpoch?: number): QueuedMessage | null {
+    const index = this.items.findIndex((item) => ChatMessageQueue.belongsTo(item, threadId, draftEpoch));
     if (index < 0) return null;
     const [next] = this.items.splice(index, 1);
     return next ?? null;
@@ -186,12 +195,27 @@ export class ChatMessageQueue {
   /**
    * 清空当前会话的排队项（不动其它会话的队列）。
    * @param threadId 当前会话 id（null=新会话态）
+   * @param draftEpoch 当前视图代数
    * @returns 清掉的条数
    */
-  public clear(threadId: string | null): number {
+  public clear(threadId: string | null, draftEpoch?: number): number {
     const before = this.items.length;
-    this.items = this.items.filter((item) => !ChatMessageQueue.belongsTo(item, threadId));
+    this.items = this.items.filter((item) => !ChatMessageQueue.belongsTo(item, threadId, draftEpoch));
     return before - this.items.length;
+  }
+
+  /** 将指定新会话的待发消息绑定到服务端分配的 id，保留顺序和附件。 */
+  public bindDraft(draftEpoch: number, threadId: string): void {
+    this.items = this.items.map((item) =>
+      item.threadId === null && item.draftEpoch === draftEpoch ? { ...item, threadId } : item,
+    );
+  }
+
+  /** 同一新会话在失败后继续下一回合时，待发消息随视图代数一起前进。 */
+  public rebaseDraft(previousEpoch: number, draftEpoch: number): void {
+    this.items = this.items.map((item) =>
+      item.threadId === null && item.draftEpoch === previousEpoch ? { ...item, draftEpoch } : item,
+    );
   }
 
   /**
@@ -211,13 +235,16 @@ export class ChatMessageQueue {
   }
 
   /**
-   * 该项是否属于给定会话（null 项对所有会话可发）。
+   * 该项是否属于给定会话或当前尚未绑定的视图。
    * @param item 队列项
    * @param threadId 当前会话 id
+   * @param draftEpoch 当前视图代数
    * @returns 可发为 true
    */
-  private static belongsTo(item: QueuedMessage, threadId: string | null): boolean {
-    if (item.threadId === null) return true;
+  private static belongsTo(item: QueuedMessage, threadId: string | null, draftEpoch?: number): boolean {
+    if (item.threadId === null) {
+      return item.draftEpoch === draftEpoch && (draftEpoch !== undefined || threadId === null);
+    }
     return threadId !== null && item.threadId === threadId;
   }
 }

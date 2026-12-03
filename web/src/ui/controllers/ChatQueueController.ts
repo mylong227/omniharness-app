@@ -28,6 +28,8 @@ export interface ChatQueueControllerDeps {
   readonly toast: (message: string, kind?: 'ok' | 'err' | 'info') => void;
   /** 是否有回合在飞（在飞时 drain 不发）。 */
   readonly isBusy: () => boolean;
+  /** 当前视图代数：新会话没有 id 时仍能隔离各自的队列。 */
+  readonly viewEpoch: () => number;
   /** 真正把一条排队消息交给回合执行体（由 ComposerController 注入）。 */
   readonly sendQueued: (message: QueuedMessage) => void;
 }
@@ -74,9 +76,9 @@ export class ChatQueueController {
     const threadId = this.threadId();
     // 用户主动再发一条 = 重新开工：解除「停止」造成的暂停，避免新消息也跟着静默停住。
     this.paused = false;
-    this.queue.enqueue({ prompt, images, files, threadId, priority });
+    this.queue.enqueue({ prompt, images, files, threadId, priority, draftEpoch: this.deps.viewEpoch() });
     this.sync();
-    this.deps.toast(t('已加入队列（{n} 条待发）', { n: this.queue.forThread(threadId).length }), 'info');
+    this.deps.toast(t('已加入队列（{n} 条待发）', { n: this.messagesForThread(threadId).length }), 'info');
   }
 
   /**
@@ -85,7 +87,7 @@ export class ChatQueueController {
    */
   public drain(): void {
     if (this.deps.isBusy() || this.paused) return;
-    const next = this.queue.takeNext(this.threadId());
+    const next = this.queue.takeNext(this.threadId(), this.deps.viewEpoch());
     if (next === null) return;
     this.sync();
     this.deps.sendQueued(next);
@@ -109,7 +111,7 @@ export class ChatQueueController {
    */
   public action(action: ChatQueueAction, id?: string): void {
     const threadId = this.threadId();
-    if (action === 'clear') this.queue.clear(threadId);
+    if (action === 'clear') this.queue.clear(threadId, this.deps.viewEpoch());
     else if (id !== undefined && action === 'remove') this.queue.remove(id);
     else if (id !== undefined) this.queue.promote(id);
     // 队列被清空后暂停态必须复位：否则下一次入队会「静静地不发」，用户查不出原因。
@@ -122,7 +124,25 @@ export class ChatQueueController {
    * @returns 有待发项为 true
    */
   public hasPending(): boolean {
-    return this.queue.forThread(this.threadId()).length > 0;
+    return this.messagesForThread(this.threadId()).length > 0;
+  }
+
+  /** 当前会话的队列快照：UI 和续发使用同一归属规则。 */
+  public messagesForThread(threadId: string | null): readonly QueuedMessage[] {
+    return this.queue.forThread(threadId, this.deps.viewEpoch());
+  }
+
+  /** 新会话收到正式 id 后，连同后台待发消息一起绑定到该会话。 */
+  public bindDraft(draftEpoch: number, threadId: string): void {
+    this.queue.bindDraft(draftEpoch, threadId);
+    this.sync();
+  }
+
+  /** 开始同一会话的下一回合：已知 id 时绑定，否则延续未绑定消息的归属。 */
+  public onRoundStarted(previousEpoch: number, epoch: number, threadId: string | null): void {
+    if (threadId === null) this.queue.rebaseDraft(previousEpoch, epoch);
+    else this.queue.bindDraft(previousEpoch, threadId);
+    this.sync();
   }
 
   /**
@@ -131,7 +151,7 @@ export class ChatQueueController {
    * @returns 无
    */
   public pauseIfPending(threadId: string | null): void {
-    if (this.queue.forThread(threadId).length === 0) return;
+    if (this.messagesForThread(threadId).length === 0) return;
     this.paused = true;
     this.sync();
   }
@@ -168,6 +188,6 @@ export class ChatQueueController {
    * @returns 当前会话 id；新会话态为 null
    */
   private threadId(): string | null {
-    return this.deps.host.getState().currentThreadId;
+    return this.deps.host.getState().currentThreadId || null;
   }
 }
