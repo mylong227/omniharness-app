@@ -1,0 +1,113 @@
+import { AppText } from '../../../i18n/AppText.ts';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { WorkflowRunner, WorkflowRunLog } from '../../../../host/kernel/autonomy.ts';
+import type { SubagentPortsShape } from '../../../../host/kernel/contracts.ts';
+import type { DeliveryOrder } from '../../../../types/delivery/DeliveryOrder.ts';
+import { DeliveryRepository } from './DeliveryRepository.ts';
+import { TaskWorkspaceManager } from './TaskWorkspaceManager.ts';
+import { TaskExecutionService } from './TaskExecutionService.ts';
+import type { DeliveryRuntimeFactory } from './DeliveryRuntimeFactory.ts';
+
+/** Adapts delivery business state to the existing DAG runner. */
+export class TaskOrchestrator {
+  private readonly active = new Map<string, { controller: AbortController; completion: Promise<void> }>();
+  public constructor(
+    private readonly repository: DeliveryRepository,
+    private readonly workspaces: TaskWorkspaceManager,
+    private readonly execution: TaskExecutionService,
+    private readonly ports: () => SubagentPortsShape,
+    private readonly factory: () => DeliveryRuntimeFactory,
+    private readonly changed: (order: DeliveryOrder) => void,
+  ) {}
+
+  public isActive(id: string): boolean { return this.active.has(id); }
+
+  public start(id: string): void {
+    if (this.isActive(id)) {
+      this.changed(this.repository.change(id, (order) => { if (order.status === 'paused') order.status = 'running'; }));
+      return;
+    }
+    const order = this.repository.get(id);
+    if (order.tasks.length === 0 || order.status === 'accepted' || order.status === 'archived') throw new Error(AppText.t('该交付单不能启动'));
+    const controller = new AbortController();
+    const factory = this.factory();
+    const ports = { ...this.ports() };
+    this.changed(this.repository.change(id, (record) => {
+      record.status = 'running';
+      for (const task of record.tasks) if (task.status === 'canceled' || task.status === 'blocked') { task.status = 'pending'; delete task.reason; }
+    }));
+    const completion = this.run(id, controller.signal, factory, ports).finally(() => { this.active.delete(id); });
+    this.active.set(id, { controller, completion });
+    // Errors are materialized by run(); keep no unhandled background rejection.
+    void completion.catch(() => {});
+  }
+
+  public pause(id: string): void {
+    if (!this.isActive(id)) throw new Error(AppText.t('交付单当前未运行'));
+    this.changed(this.repository.change(id, (order) => { order.status = 'paused'; }));
+  }
+
+  public async stop(id: string): Promise<void> {
+    const active = this.active.get(id);
+    if (active === undefined) return;
+    active.controller.abort('user');
+    await active.completion;
+  }
+
+  public abortAll(): void { for (const active of this.active.values()) active.controller.abort('shutdown'); }
+  public async close(): Promise<void> { this.abortAll(); await Promise.allSettled([...this.active.values()].map((item) => item.completion)); }
+
+  private async run(id: string, signal: AbortSignal, factory: DeliveryRuntimeFactory, capturedPorts: SubagentPortsShape): Promise<void> {
+    try {
+      let order = this.repository.get(id);
+      const directory = join(this.repository.directory, order.id);
+      mkdirSync(directory, { recursive: true });
+      for (const task of order.tasks) {
+        const binding = await this.workspaces.ensure(order, task.id, signal);
+        this.changed(this.repository.change(id, (record) => { Object.assign(record.tasks.find((row) => row.id === task.id)!, binding); }));
+      }
+      order = this.repository.get(id);
+      const ports = { ...capturedPorts, workspaceRoot: directory };
+      const def = { name: order.title, steps: order.tasks.map((task) => ({ id: task.id, prompt: task.prompt, dependsOn: task.dependsOn, timeoutMs: 20 * 60 * 1000 })) };
+      const runId = 'delivery_' + randomUUID().replaceAll('-', '');
+      const runner = new WorkflowRunner(ports, {
+        maxConcurrency: order.concurrency, signal, persist: true, runId,
+        bindStep: (step) => {
+          const workspace = this.repository.get(id).tasks.find((task) => task.id === step.id)?.workspace;
+          if (workspace === undefined) throw new Error(AppText.t('缺少任务工作区'));
+          return { workspaceRoot: workspace, execute: (prompt, stepSignal) => this.execution.run(id, step.id, prompt, stepSignal, factory) };
+        },
+        onNodeUpdate: (update) => {
+          if (update.status !== 'skipped') return;
+          this.changed(this.repository.change(id, (record) => {
+            const task = record.tasks.find((row) => row.id === update.id);
+            if (task !== undefined && !['ready', 'integrated', 'canceled'].includes(task.status)) {
+              task.status = 'blocked'; task.reason = AppText.t('等待上游成果或恢复执行');
+            }
+          }));
+        },
+      });
+      let resume = false;
+      if (order.workflowRunId !== undefined) {
+        const previous = new WorkflowRunLog(directory).read(order.workflowRunId);
+        resume = [...previous.statuses].every(([taskId, status]) => status !== 'done' || ['ready', 'integrated'].includes(order.tasks.find((task) => task.id === taskId)?.status ?? ''));
+      }
+      if (resume && order.workflowRunId !== undefined) await runner.resume(order.workflowRunId, def);
+      else {
+        this.changed(this.repository.change(id, (record) => { record.workflowRunId = runId; }));
+        await runner.run(def);
+      }
+    } catch (error) {
+      this.changed(this.repository.change(id, (order) => {
+        for (const task of order.tasks) if (task.status === 'pending' || task.status === 'queued' || task.status === 'running') {
+          task.status = signal.aborted ? 'interrupted' : 'failed';
+          task.reason = error instanceof Error ? error.message : String(error);
+        }
+      }));
+    } finally {
+      this.changed(this.repository.change(id, (order) => { if (order.status !== 'accepted' && order.status !== 'archived') order.status = 'needs_attention'; }));
+    }
+  }
+}

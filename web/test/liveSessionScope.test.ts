@@ -1,3 +1,4 @@
+import { routeStreamMessage, type StreamEventHandlers } from '../src/ui/controllers/StreamEventRouter.ts';
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
 import { SessionController } from '../src/ui/controllers/SessionController.ts';
@@ -158,4 +159,33 @@ test('完整列表已返回但 React 尚未提交时，后续快刷仍保留归�
   await next;
   harness.commit();
   assert.equal(harness.state.sessions.some((row) => row.id === 'archive' && row.archived), true);
+});
+
+
+test('retry resets retract provisional text and tool inputs only in their owning session', () => {
+  const a = new SessionHarness('A'); const b = new SessionHarness('B');
+  a.state.events = [{ id: 'kept', type: 'assistant', payload: { content: 'completed earlier' } }]; a.state.finalizedStreamText = 'completed earlier';
+  const live = new WebLiveView({ notify: (method, params) => {
+    for (const harness of [a, b]) routeStreamMessage({ method, params }, {
+      textDelta: (data) => harness.controller.appendTextDelta(data),
+      toolInput: (data) => harness.controller.updateToolInput(data),
+      streamReset: (data) => harness.controller.streamPhase('reset', data),
+    } as StreamEventHandlers);
+  } });
+  live.onTextDelta('A-old', 'A'); live.onTextDelta('A-pending', 'A'); live.onTextDelta('B-kept', 'B');
+  live.onToolInput({ sessionId: 'A', id: 'same', name: 'A-tool', partialJson: 'A' });
+  live.onToolInput({ sessionId: 'B', id: 'same', name: 'B-tool', partialJson: 'B' });
+  live.onStreamReset('unknown', 2); live.onStreamReset('A', 2); live.onTextDelta('A-new', 'A');
+  a.controller.streamPhase('flush'); b.controller.streamPhase('flush');
+  assert.equal(a.state.streamText, 'A-new'); assert.deepEqual(a.state.liveInputs, []);
+  assert.equal(b.state.streamText, 'B-kept'); assert.equal(b.state.liveInputs[0]?.name, 'B-tool');
+  assert.equal(a.state.events[0]?.id, 'kept'); assert.equal(a.state.finalizedStreamText, 'completed earlier'); assert.equal(a.state.busy, true);
+});
+
+test('a delayed reset cannot clear the conversation selected after it arrived', () => {
+  const harness = new SessionHarness('A', true);
+  harness.controller.streamPhase('reset', { sessionId: 'A', attempt: 2 });
+  harness.controller.viewAttachment.attach('B');
+  Object.assign(harness.state, { currentThreadId: 'B', streamText: 'B-kept' }); harness.commit();
+  assert.equal(harness.state.streamText, 'B-kept');
 });

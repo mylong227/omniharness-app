@@ -498,6 +498,7 @@ export class AppController {
   /** SSE 分流（2026-11-20 批次六抽出纯分发表 StreamEventRouter；业务处理器在下方）。 */
   private routeStreamMessage(msg: SseEnvelope): void {
     routeStreamMessage(msg, {
+      deliveryChanged: (params) => this.services.api.delivery.notify(params),
       sessionsChanged: () => void this.children.sessions.refreshSessions(),
       threadEvent: (event) => this.children.sessions.handleEvent(event),
       approvalRequest: (params) => this.onApprovalRequest(params),
@@ -510,6 +511,7 @@ export class AppController {
       },
       profilePluginToast: (method, params) => this.applyProfilePluginToast(method, params),
       toolInput: (params) => this.children.sessions.updateToolInput(params),
+      streamReset: (params) => this.children.sessions.streamPhase('reset', params),
       textDelta: (params) => this.children.sessions.appendTextDelta(params),
       graphProgress: (params) => this.children.graph.applyGraphProgress(params as unknown as GraphProgress),
       graphDone: (params) => this.children.graph.applyGraphDone(params as unknown as GraphDone),

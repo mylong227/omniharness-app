@@ -1,5 +1,7 @@
 # 更新日志（Changelog）
 
+- **任务交付中心**：新增目标与依赖计划、最多 3 项并发的独立会话/工作树、验证与独立评审、串行候选集成、绑定提交的人工验收、历史恢复及归档。新增 delivery 域 17 个 RPC 和工作台面板。验证与成果绑定源码及上游提交；暂停、取消和项目切换保持任务隔离。使用内核 alpha.58 的逐步骤执行绑定，复用原 WorkflowRunner。
+
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 惯例；
 版本号遵循 [SemVer](https://semver.org/lang/zh-CN/)（0.x 阶段 minor 即可含破坏性变更，以 `!` 标注）。
 

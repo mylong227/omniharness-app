@@ -1,0 +1,128 @@
+import { AppText } from '../../../i18n/AppText.ts';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import { join } from 'node:path';
+import type { AgentResult } from '../../../../host/kernel/core.ts';
+import type { DeliveryOrder } from '../../../../types/delivery/DeliveryOrder.ts';
+import { DeliveryRepository } from './DeliveryRepository.ts';
+import { DeliveryGit } from './DeliveryGit.ts';
+import { DeliveryCapacity } from './DeliveryCapacity.ts';
+import { DeliveryOrderState } from './DeliveryOrderState.ts';
+import { VerificationService } from './VerificationService.ts';
+import { TaskReviewService } from './TaskReviewService.ts';
+import type { DeliveryRuntimeFactory } from './DeliveryRuntimeFactory.ts';
+
+/** Owns one task attempt, including source-bound checks and review. */
+export class TaskExecutionService {
+  private readonly cancellations = new Map<string, AbortController>();
+
+  public constructor(
+    private readonly repository: DeliveryRepository,
+    private readonly git: DeliveryGit,
+    private readonly capacity: DeliveryCapacity,
+    private readonly verification: VerificationService,
+    private readonly review: TaskReviewService,
+    private readonly changed: (order: DeliveryOrder) => void,
+  ) {}
+
+  public cancel(orderId: string, taskId: string): void {
+    const active = this.cancellations.get(orderId + ':' + taskId);
+    active?.abort('user');
+    this.update(orderId, (order) => {
+      const task = DeliveryOrderState.task(order, taskId);
+      if (task.status !== 'ready' && task.status !== 'integrated') { if (active === undefined) task.status = 'canceled'; task.reason = active === undefined ? AppText.t('用户已取消，改动已保留') : AppText.t('正在停止该任务'); }
+    });
+  }
+
+  public async run(orderId: string, taskId: string, prompt: string, parentSignal: AbortSignal, factory: DeliveryRuntimeFactory): Promise<AgentResult> {
+    const controller = new AbortController();
+    const key = orderId + ':' + taskId;
+    const forward = (): void => controller.abort(parentSignal.reason);
+    parentSignal.addEventListener('abort', forward, { once: true });
+    if (parentSignal.aborted) forward();
+    this.cancellations.set(key, controller);
+    let attemptId: string | undefined;
+    try {
+      while (this.repository.get(orderId).status === 'paused') await delay(100, undefined, { signal: controller.signal });
+      const order = this.repository.get(orderId);
+      const task = DeliveryOrderState.task(order, taskId);
+      if (task.status === 'canceled') { controller.abort('user'); throw new Error(AppText.t('任务已取消')); }
+      const previous = task.attempts.at(-1);
+      const inputs = Object.fromEntries(task.dependsOn.map((id) => [id, DeliveryOrderState.task(order, id).attempts.at(-1)?.artifact ?? '']));
+      const inputsMatch = task.dependsOn.every((id) => inputs[id] !== '' && previous?.inputs?.[id] === inputs[id]);
+      if (inputsMatch && (task.status === 'ready' || task.status === 'integrated') && previous?.artifact !== undefined && task.workspace !== undefined && await this.git.revision(task.workspace, controller.signal) === previous.revision) {
+        return { sessionId: previous.sessionId, finalText: previous.summary, steps: 0, events: [] };
+      }
+      this.update(orderId, (record) => { const row = DeliveryOrderState.task(record, taskId); row.status = 'queued'; row.reason = AppText.t('等待执行资源'); });
+      for (;;) {
+      const admitted = await this.capacity.use(controller.signal, async () => {
+        if (this.repository.get(orderId).status === 'paused') return undefined;
+        const fresh = this.repository.get(orderId);
+        const current = DeliveryOrderState.task(fresh, taskId);
+        const inputs = Object.fromEntries(current.dependsOn.map((dependency) => [dependency, DeliveryOrderState.task(fresh, dependency).attempts.at(-1)?.artifact ?? '']));
+        const workspace = current.workspace;
+        if (workspace === undefined) throw new Error(AppText.t('任务工作区未准备'));
+        for (const dependency of current.dependsOn) {
+          const upstream = DeliveryOrderState.task(fresh, dependency);
+          const artifact = upstream.attempts.at(-1)?.artifact;
+          if (artifact === undefined || !['ready', 'integrated'].includes(upstream.status)) throw new Error(AppText.t('上游成果不可消费：') + dependency);
+          await this.git.run(workspace, ['-c', 'user.name=OmniHarness', '-c', 'user.email=omniharness@localhost', 'merge', '--no-edit', artifact], controller.signal);
+        }
+        attemptId = randomUUID();
+        const id = attemptId;
+        const sessionId = 'sess_delivery_' + id.replaceAll('-', '');
+        this.update(orderId, (record) => {
+          const row = DeliveryOrderState.task(record, taskId);
+          row.status = 'running'; delete row.reason;
+          row.attempts.push({ id, sessionId, model: factory.model.name, startedAt: new Date().toISOString(), inputs, status: 'running', phase: 'implementing', evidence: [], findings: [] });
+        });
+        const outcome = await factory.execute(workspace, sessionId, prompt + AppText.t('\n\n验收要求：\n') + current.acceptance.join('\n') + AppText.t('\n\n前次评审待处理问题：\n') + JSON.stringify(current.attempts.at(-1)?.findings.filter((finding) => finding.status === 'open') ?? []), controller.signal);
+        controller.signal.throwIfAborted();
+        if (outcome.aborted || outcome.truncated || outcome.persisted === false || outcome.verificationState === 'failed') throw new Error(AppText.t('任务未完成或执行记录未成功保存'));
+        this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.summary = outcome.finalText ?? ''; row.phase = 'verifying'; });
+        const revision = await this.verification.run(workspace, fresh.checks.filter((check) => current.checkNames.length === 0 || current.checkNames.includes(check.name)), id, join(this.repository.directory, 'tmp'), controller.signal,
+          (evidence) => this.update(orderId, (record) => { DeliveryOrderState.attempt(record, taskId, id).evidence.push(evidence); }));
+        this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.revision = revision; row.phase = 'reviewing'; });
+        const reviewed = await this.review.review(workspace, fresh.base, current.acceptance, factory.model, controller.signal);
+        this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.reviewRevision = reviewed.revision; row.findings = reviewed.findings; });
+        if (reviewed.findings.length > 0) throw new Error(AppText.t('独立评审发现问题，请处理后继续'));
+        await this.finalize(orderId, taskId, controller.signal);
+        return { ...outcome, verificationState: undefined };
+      });
+      if (admitted !== undefined) return admitted;
+      while (this.repository.get(orderId).status === 'paused') await delay(100, undefined, { signal: controller.signal });
+      }
+    } catch (error) {
+      this.update(orderId, (record) => {
+        const task = DeliveryOrderState.task(record, taskId);
+        task.status = controller.signal.aborted ? 'canceled' : 'failed';
+        task.reason = error instanceof Error ? error.message : String(error);
+        if (attemptId !== undefined) {
+          const attempt = DeliveryOrderState.attempt(record, taskId, attemptId);
+          attempt.status = controller.signal.aborted ? 'canceled' : 'failed'; attempt.error = task.reason; attempt.endedAt = new Date().toISOString();
+        }
+      });
+      throw error;
+    } finally {
+      parentSignal.removeEventListener('abort', forward);
+      this.cancellations.delete(key);
+    }
+  }
+
+  public async finalize(orderId: string, taskId: string, signal?: AbortSignal): Promise<void> {
+    const order = this.repository.get(orderId);
+    const task = DeliveryOrderState.task(order, taskId);
+    const attempt = task.attempts.at(-1);
+    if (task.workspace === undefined || attempt?.revision === undefined || !DeliveryOrderState.verified(attempt, attempt.revision, order.checks.filter((check) => task.checkNames.length === 0 || task.checkNames.includes(check.name)).length)) throw new Error(AppText.t('验证或评审尚未闭环'));
+    const artifact = await this.git.seal(task.workspace, attempt.revision, 'delivery: ' + task.title, task.branch ?? '', signal);
+    this.update(orderId, (record) => {
+      const current = DeliveryOrderState.task(record, taskId);
+      const row = DeliveryOrderState.attempt(record, taskId, attempt.id);
+      if (current.attempts.at(-2)?.artifact !== artifact) DeliveryOrderState.invalidate(record, taskId, AppText.t('上游成果已变化，请重新执行'), false);
+      row.artifact = artifact; row.status = 'ready'; row.phase = 'finished'; row.endedAt = new Date().toISOString();
+      current.status = 'ready'; delete current.reason;
+    });
+  }
+
+  private update(id: string, change: (order: DeliveryOrder) => void): void { this.changed(this.repository.change(id, change)); }
+}

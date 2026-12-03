@@ -41,6 +41,11 @@ export class WebLiveView implements ToolInputSink {
     });
   }
 
+  /** Retract provisional output only for the retrying session. */
+  public onStreamReset(sessionId: string, attempt: number): void {
+    this.broadcaster.notify('thread.stream_reset', { sessionId, attempt });
+  }
+
   /**
    * 模型文本增量经广播通道推给 Web UI（`thread.text_delta` 通知）。
    *

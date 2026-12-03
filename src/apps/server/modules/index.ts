@@ -1,3 +1,4 @@
+import { deliveryModule } from './delivery.ts';
 import type { ServerModule } from '../core/serverModule.ts';
 import { automationsModule } from './automations.ts';
 import { checkpointsModule } from './checkpoints.ts';
@@ -30,6 +31,7 @@ import { workspaceModule } from './workspace.ts';
  */
 export function coreModules(): readonly ServerModule[] {
   return [
+    deliveryModule(),
     threadsModule(),
     uplinkModule(),
     configModule(),

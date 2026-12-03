@@ -27,6 +27,7 @@ import type { ReactElement } from 'react';
 import type { PaneKey } from '../models/PanelRegistry.ts';
 import type { AppController, AppState } from '../controllers/AppController.ts';
 
+const DeliveryTab = React.lazy(() => import('../features/delivery/DeliveryTab.tsx').then((m) => ({ default: m.DeliveryTab })));
 const ConsoleView = React.lazy(() =>
   import('./console/ConsoleView.tsx').then((m) => ({ default: m.ConsoleView })),
 );
@@ -153,6 +154,7 @@ const PANE_RENDERERS: Readonly<Record<PaneKey, PaneRenderer>> = {
   // 2026-10-26 起它与功能面板合并为 components/console/ConsoleView.tsx。
   // 若这里还出现 settings 键，说明有人把设置又塞回了面板列表——那会与控制台形成两个真相。
   plugins: () => React.createElement(PluginsTab, null),
+  delivery: () => React.createElement(DeliveryTab, null),
   graph: (ctrl, s) =>
     React.createElement(GraphTab, {
       graphRuns: s.graphRuns,

@@ -180,6 +180,7 @@ export class AppServer {
    */
   public async shutdown(): Promise<void> {
     this.automationScheduler?.stop();
+    await this.services.closeDeliveries();
     this.services.runtime.cancelAll('shutdown');
     this.services.graphRuns.abortMatching('');
     const deadline = Date.now() + 5_000;

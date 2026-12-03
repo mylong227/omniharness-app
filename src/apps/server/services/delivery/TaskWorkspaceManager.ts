@@ -1,0 +1,58 @@
+import { AppText } from '../../../i18n/AppText.ts';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import type { DeliveryOrder } from '../../../../types/delivery/DeliveryOrder.ts';
+import { DeliveryGit } from './DeliveryGit.ts';
+
+/** Owns durable worktrees and validates both path and repository before any cleanup. */
+export class TaskWorkspaceManager {
+  public constructor(private readonly git: DeliveryGit, private readonly directory: string) {}
+
+  public path(orderId: string, taskId: string, version = 1): string {
+    if (!/^[a-zA-Z0-9_-]+$/.test(orderId) || !/^[a-zA-Z0-9_-]+$/.test(taskId) || !Number.isSafeInteger(version) || version < 1) throw new Error(AppText.t('非法任务标识'));
+    return resolve(this.directory, orderId, 'v' + version, 'workspaces', taskId);
+  }
+
+  public async validate(order: DeliveryOrder, taskId: string, workspace: string, branch: string, version = order.planVersion): Promise<void> {
+    if (!this.same(workspace, this.path(order.id, taskId, version)) || branch !== this.branch(order.id, taskId, version)) throw new Error(AppText.t('工作树归属已变化'));
+    const offset = relative(realpathSync(this.directory), realpathSync(workspace));
+    if (offset.startsWith('..') || isAbsolute(offset)) throw new Error(AppText.t('工作树超出管理目录'));
+    if (!this.same(await this.git.root(workspace), realpathSync(workspace))) throw new Error(AppText.t('任务目录不是独立工作树'));
+    const common = await this.git.run(workspace, ['rev-parse', '--git-common-dir']);
+    const expected = await this.git.run(order.repo, ['rev-parse', '--git-common-dir']);
+    if (!this.same(realpathSync(resolve(workspace, common)), realpathSync(resolve(order.repo, expected))) || await this.git.run(workspace, ['symbolic-ref', '--short', 'HEAD']) !== branch) throw new Error(AppText.t('工作树仓库或分支已被更换'));
+  }
+
+  public async ensure(order: DeliveryOrder, taskId: string, signal?: AbortSignal): Promise<{ workspace: string; branch: string }> {
+    const workspace = this.path(order.id, taskId, order.planVersion);
+    const branch = this.branch(order.id, taskId, order.planVersion);
+    return this.git.serialized(async () => {
+      signal?.throwIfAborted();
+      if (!existsSync(workspace)) {
+        mkdirSync(dirname(workspace), { recursive: true });
+        await this.git.run(order.repo, ['worktree', 'add', '-b', branch, workspace, order.base], signal);
+      }
+      await this.validate(order, taskId, workspace, branch);
+      return { workspace, branch };
+    });
+  }
+
+  public async discard(order: DeliveryOrder): Promise<void> {
+    await this.git.serialized(async () => {
+      for (const plan of [...order.plans, { version: order.planVersion, tasks: order.tasks }]) {
+        for (const id of [...plan.tasks.map((task) => task.id), 'candidate']) {
+          const workspace = this.path(order.id, id, plan.version);
+          if (!existsSync(workspace)) continue;
+          await this.validate(order, id, workspace, this.branch(order.id, id, plan.version), plan.version);
+          await this.git.run(order.repo, ['worktree', 'remove', '--force', '--', workspace]);
+        }
+      }
+    });
+  }
+
+  private branch(orderId: string, taskId: string, version: number): string { return 'omni-delivery/' + orderId + '/v' + version + '/' + taskId; }
+  private same(left: string, right: string): boolean {
+    const normalize = (path: string): string => { const value = resolve(path).replaceAll('\\', '/'); return process.platform === 'win32' ? value.toLowerCase() : value; };
+    return normalize(left) === normalize(right);
+  }
+}

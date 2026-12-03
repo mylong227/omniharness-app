@@ -1,3 +1,7 @@
+import { jsonRpc } from '../../../host/kernel/runtime.ts';
+import { DeliveryService } from '../services/delivery/DeliveryService.ts';
+import { DeliveryModel } from '../services/delivery/DeliveryModel.ts';
+import type { DeliveryRuntimeFactory } from '../services/delivery/DeliveryRuntimeFactory.ts';
 import { AppText } from '../../i18n/AppText.ts';
 import { resolve } from 'node:path';
 import { ContextWindowCatalog } from '../../../host/kernel/context.ts';
@@ -68,6 +72,32 @@ import type { ToolDefinition } from '../../../host/kernel/contracts.ts';
  * 模块经 `ctx.services` 只读取本门面；模块自身不做装配、不做分发。
  */
 export class ServerServices {
+  private deliveryCache: DeliveryService | undefined;
+
+  public get delivery(): DeliveryService {
+    this.deliveryCache ??= new DeliveryService(() => this.configStore.workspace(), () => this.runtime.graphPorts(), () => this.deliveryFactory(), (event, params) => this.options.transport.send(jsonRpc.notify(event, params)));
+    return this.deliveryCache;
+  }
+
+  public async closeDeliveries(): Promise<void> { await this.deliveryCache?.close(); }
+
+  private deliveryFactory(): DeliveryRuntimeFactory {
+    const config = this.liveRuntimeConfig();
+    const model = this.modelCatalog.resolveOverride() ?? config.model;
+    const approvals = this.runtime.resolveApprovals(config);
+    const profile = (this.configStore.fileConfig().sandbox ?? 'policy') as SandboxProfile;
+    const decisionEnginePort = this.resolveDecisionEnginePort(config);
+    return { model, events: (sessionId) => (this.runtime.agentForSession(sessionId) ?? this.runtime.agent()).eventsOf(sessionId), execute: async (workspace, sessionId, prompt, signal) => {
+      signal.throwIfAborted();
+      const scoped = ConfigFactory.build({ ...ConfigRebase.forWorkspace(config, workspace), model: new DeliveryModel(model, signal), storage: config.storage, events: this.events.eventPort(), approvals, sandbox: new SandboxManager(workspace).build(profile), allowWorkspaceSkills: false, ...(decisionEnginePort === undefined ? {} : { decisionEnginePort }) });
+      const handle = this.runtime.isolated(scoped);
+      const abort = (): void => { handle.agent.cancelCurrentRun('user', sessionId); };
+      signal.addEventListener('abort', abort, { once: true });
+      try { signal.throwIfAborted(); return await handle.agent.resume(sessionId, prompt); }
+      finally { signal.removeEventListener('abort', abort); await handle.dispose(); }
+    } };
+  }
+
   /** 服务端选项（配置、传输、技能、指标、审计、插件目录等；switchWorkspace 会原地替换其中 config）。 */
   readonly options: AppServerOptions;
 
@@ -332,7 +362,7 @@ export class ServerServices {
     });
     // ── 原 AppServerObservabilityHandlers ──
     this.trace = new SessionTraceService({
-      events: (sessionId) => this.runtime.agent().eventsOf(sessionId),
+      events: (sessionId) => (this.runtime.agentForSession(sessionId) ?? this.runtime.agent()).eventsOf(sessionId),
       exists: (sessionId) =>
         options.traceSessionExists === undefined
           ? this.sessionTraceExists(sessionId)

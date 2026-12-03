@@ -185,7 +185,15 @@ export class SessionController {
    * @param phase 'open' 开新回合缓冲；'flush' 把最后一段增量刷进状态并释放节流器
    * @returns 无
    */
-  public streamPhase(phase: 'open' | 'flush'): void {
+  public streamPhase(phase: 'open' | 'flush' | 'reset', params?: Record<string, unknown>): void {
+    if (phase === 'reset') {
+      const sessionId = params?.['sessionId'];
+      const state = this.host.getState();
+      if (this.viewAttachment.detached || !state.busy || !state.streamOwnedByView || !this.viewAttachment.owns(sessionId)) return;
+      this.stream.open();
+      this.host.patch((current) => !this.viewAttachment.detached && current.busy && current.streamOwnedByView && this.viewAttachment.owns(sessionId) ? { streamText: '', liveInputs: [] } : {});
+      return;
+    }
     if (phase === 'open') this.stream.open();
     else this.stream.flush();
   }

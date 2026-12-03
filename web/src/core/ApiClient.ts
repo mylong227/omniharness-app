@@ -1,3 +1,4 @@
+import { DeliveryApi } from './api/DeliveryApi.ts';
 // 面向对象的服务层：封装与后端的所有 JSON-RPC 2.0 通信与 /metrics 拉取。
 // 组件层只依赖本类，不直接 fetch，便于替换与单测。
 
@@ -105,6 +106,7 @@ interface JsonRpcResponse<T> {
  * `api.sessions.listSessions(...)`（与服务端模块域对齐，W4 一次性改写）。
  */
 export class ApiClient {
+  public readonly delivery = new DeliveryApi(<T = unknown>(method: string, params?: Record<string, unknown>) => this.rpc<T>(method, params));
   private nextId = 0;
 
   // ---- 域组合（W4）----

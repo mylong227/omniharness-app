@@ -42,11 +42,12 @@ export interface PanelEntry {
  * （`components/console/ConsoleModal.tsx`，导航见 `ConsoleRegistry.ts`），但本注册表只描述面板；
  * 设置分栏仍在 `SettingsModel.SETTINGS_TABS`。要加回面板列表前先读控制台组件的头注释。
  *
- * `satisfies` 保住 key 的字面量类型 ⇒ `PaneKey` 是 21 个字面量的联合；
+ * `satisfies` 保住 key 的字面量类型 ⇒ `PaneKey` 是 22 个字面量的联合；
  * 渲染器表（`components/paneRenderers.tsx` 的 `Record<PaneKey, …>`）与路由白名单都从本表派生——
- * 新增面板只改这里 + 渲染器表两处，漏一处是编译错误（W3 单源化）。
+ * 新增面板在这里与渲染器表登记，漏一处是编译错误（W3 单源化）；控制台入口同时在 ConsoleRegistry 登记。
  */
 export const PANELS = [
+  { key: 'delivery', label: '任务交付', icon: 'columns', description: '规划、独立执行、验证评审与交付' },
   // 控制室（2026-11-10）：一个入口三模式（编队/上下文/凭证），内部 tab 切换——
   // 设计上刻意只占 1 个导航位（设计 §2.3），不与编排/记忆/审计重复。
   { key: 'control', label: '控制室', icon: 'gauge', description: '编队 / 上下文 / 凭证：一屏掌控当前运行' },

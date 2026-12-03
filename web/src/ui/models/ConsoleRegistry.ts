@@ -78,6 +78,7 @@ const BASE_SETTINGS_ORDER: readonly (SettingsTabKey | 'vault')[] = [
 
 /** Agent 能力组：控制室在首位（运行态一览），其余按"上下文 → 扩展 → 执行"的顺序。 */
 const AGENT_PANEL_ORDER: readonly string[] = [
+  'delivery',
   'control',
   'profiles',
   'plugins',

@@ -4,7 +4,7 @@
 
 | 文件 | 说明 |
 | ---- | ---- |
-| `omniharness-kernel-0.1.0-alpha.57.tgz` | 从内核源码 tag `v0.1.0-alpha.57` 构建；沿用 alpha.56 Windows x64 原生产物，未重新编译 Rust，未发布到 npm |
+| `omniharness-kernel-0.1.0-alpha.58.tgz` | 从内核源码 tag `v0.1.0-alpha.58` 构建；沿用 alpha.56 Windows x64 原生产物，未重新编译 Rust，未发布到 npm |
 
 ## 重新生成
 
@@ -23,7 +23,8 @@ npm run kernel:check     # 9 条判据（含生成物不漂移 / 已承诺能力
 
 ## 版本史
 
-- **alpha.57**（当前）：执行器为文本和工具参数增量附加会话标识，修复多窗口并行混流；Responses 请求传递输出令牌上限。
+- **alpha.58**（当前）：为现有 WorkflowRunner 增加逐任务执行绑定；独立工作树可安全并行，重试、取消和回滚仍由原执行器管理。
+- **alpha.57**：执行器为文本和工具参数增量附加会话标识，修复多窗口并行混流；Responses 请求传递输出令牌上限。
 
 - **alpha.48**：模型路由条目支持 `provider` / `baseUrl` / `apiKey` / `apiKeyEnv`，
   并新增 `OmniHarnessConfig.unconfiguredModel` 宿主占位工厂——**缺凭据时 `serve` 先起来、

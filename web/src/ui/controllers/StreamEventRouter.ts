@@ -10,6 +10,8 @@ import type { SseEnvelope, ThreadEvent } from '../../types/models.ts';
 
 /** SSE 事件路由的处理器集合（AppController 提供实现）。 */
 export interface StreamEventHandlers {
+  streamReset?(params: Record<string, unknown>): void;
+  deliveryChanged?(params: Record<string, unknown>): void;
   /** sessions.changed：回合收尾后刷新全局会话运行态。 */
   sessionsChanged?(): void;
   /** thread.event：会话事件增量。 */
@@ -45,6 +47,9 @@ export interface StreamEventHandlers {
 export function routeStreamMessage(msg: SseEnvelope, h: StreamEventHandlers): void {
   const params = msg.params as Record<string, unknown>;
   switch (msg.method) {
+    case 'delivery.changed':
+      h.deliveryChanged?.(params);
+      break;
     case 'sessions.changed':
       h.sessionsChanged?.();
       break;
@@ -73,6 +78,9 @@ export function routeStreamMessage(msg: SseEnvelope, h: StreamEventHandlers): vo
       break;
     case 'thread.tool_input':
       h.toolInput(params);
+      break;
+    case 'thread.stream_reset':
+      h.streamReset?.(params);
       break;
     case 'thread.text_delta':
       h.textDelta(params);

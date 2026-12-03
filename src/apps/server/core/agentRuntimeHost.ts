@@ -89,6 +89,7 @@ export class AgentRuntimeHost {
    * 仍在执行的实例必须保留到收尾；空闲实例在访问列表时清理。
    */
   private retiredAgents: Agent[] = [];
+  private readonly isolatedAgents = new Set<Agent>();
   /** 图存储缓存（按工作区根懒建，invalidateGraph 失效）。 */
   private storeCache?: GraphStore | undefined;
   /** 子智能体端口集缓存（图运行复用）。 */
@@ -212,6 +213,15 @@ export class AgentRuntimeHost {
    * 构建 Agent（覆盖事件端口；审批按需上行；UI 覆盖的模型配置实时生效）。
    * @returns 缓存的 Agent 实例（首次调用时按当前配置装配）。
    */
+  public isolated(config: ResolvedConfig): { agent: Agent; dispose: () => Promise<void> } {
+    const scoped = this.withDecisionAudit({ ...config, tools: new FleetToolPort(config.tools, this.deps.fleetControl), subagentTree: this.deps.subagentTree });
+    const supervisor = this.bypassSupervisorKernel(scoped);
+    const runtime = Runtime.createRuntime(supervisor === undefined ? scoped : { ...scoped, supervisor });
+    const agent = new Agent(runtime, this.deps.skills);
+    this.isolatedAgents.add(agent);
+    return { agent, dispose: async () => { try { await runtime.dispose?.(); } finally { this.isolatedAgents.delete(agent); } } };
+  }
+
   public agent(): Agent {
     if (this.agentCache === undefined) {
       const config = this.deps.baseConfig();
@@ -253,7 +263,7 @@ export class AgentRuntimeHost {
   /** 保留所有仍在执行的退役实例；只清理已空闲实例，不按数量丢弃取消句柄。 */
   private agents(): readonly Agent[] {
     this.retiredAgents = this.retiredAgents.filter((agent) => this.hasSessions(agent));
-    return [...(this.agentCache !== undefined ? [this.agentCache] : []), ...this.retiredAgents];
+    return [...(this.agentCache !== undefined ? [this.agentCache] : []), ...this.retiredAgents, ...this.isolatedAgents];
   }
 
   private hasSessions(agent: Agent): boolean {

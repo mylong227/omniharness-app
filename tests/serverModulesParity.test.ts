@@ -46,8 +46,8 @@ describe('RPC parity 快照（coreModules）', () => {
   const entries = collectMethods(coreModules());
   const methods = entries.map((e) => e.method).sort();
 
-  it('方法总数 == 118（117 + workspace.remove，项目卡右键移除；有意识地增减并同步 web ApiClient）', () => {
-    expect(methods.length).toBe(118);
+  it('方法总数 == 135（118 + delivery 17 方法；有意识地增减并同步 Web 客户端）', () => {
+    expect(methods.length).toBe(135);
   });
 
   it('全量方法清单（按域前缀分组快照）', () => {
@@ -89,6 +89,23 @@ describe('RPC parity 快照（coreModules）', () => {
         "decision.detail",
         "decision.export",
         "decision.session",
+        "delivery.accept",
+        "delivery.archive",
+        "delivery.cancelTask",
+        "delivery.conversation",
+        "delivery.create",
+        "delivery.get",
+        "delivery.inspect",
+        "delivery.integrate",
+        "delivery.list",
+        "delivery.log",
+        "delivery.pause",
+        "delivery.plan",
+        "delivery.propose",
+        "delivery.report",
+        "delivery.resolveFinding",
+        "delivery.start",
+        "delivery.stop",
         "doctor.report",
         "fleet.applyPatch",
         "fleet.cancel",
