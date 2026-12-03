@@ -2,7 +2,7 @@ import { AppText } from '../../i18n/AppText.ts';
 import { resolve } from 'node:path';
 import { ContextWindowCatalog } from '../../../host/kernel/context.ts';
 import { SubagentTree } from '../../../host/kernel/core.ts';
-import type { ResolvedConfig, SubagentTreePort } from '../../../host/kernel/contracts.ts';
+import type { ResolvedConfig, SubagentTreePort, SessionEvent } from '../../../host/kernel/contracts.ts';
 import { ConfigFactory } from '../../../host/kernel/config.ts';
 import type { DecisionEngine } from '../../../host/kernel/contracts.ts';
 import { DecisionEngineResolver } from '../../../host/extensions/kernel/config/decisionEngineResolver.ts';
@@ -219,6 +219,14 @@ export class ServerServices {
       storageLocation: () => this.options.config.storage.location,
       configuredStorageDir: () => this.configStore.fileConfig().storageDir,
       metrics: options.metrics,
+      liveSessions: async () => {
+        const sessions = new Map<string, readonly SessionEvent[]>();
+        for (const id of this.runtime.runningSessionIds()) {
+          const agent = this.runtime.agentForSession(id);
+          if (agent !== undefined) sessions.set(id, await agent.eventsOf(id));
+        }
+        return sessions;
+      },
     });
     // 注入真实运行态判定：运行中的会话拒绝删除，避免截断活动事件流。
     this.sessionArchive.setRunningChecker((id) => this.isSessionRunning(id));

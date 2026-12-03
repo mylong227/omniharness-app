@@ -112,6 +112,8 @@ export class SessionController {
    * @returns 无
    */
   public handleEvent(ev: ThreadEvent): void {
+    // 会话列表属于全局导航：新回合出现时立即刷新，不能等首次模型回复或当前视图收尾。
+    if (ev.type === 'user') void this.refreshSessions();
     // 已摘视图（用户点了「新建」或切走）：迟到事件属于上一回合，不得写进当前视图。
     if (this.viewAttachment.detached) return;
     // **别家会话的事件一律不进本视图**（2026-10-07 用户截图：「非本会话的信息，却因为我切换会话就

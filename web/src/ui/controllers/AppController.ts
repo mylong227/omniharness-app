@@ -501,6 +501,7 @@ export class AppController {
   /** SSE 分流（2026-11-20 批次六抽出纯分发表 StreamEventRouter；业务处理器在下方）。 */
   private routeStreamMessage(msg: SseEnvelope): void {
     routeStreamMessage(msg, {
+      sessionsChanged: () => void this.children.sessions.refreshSessions(),
       threadEvent: (event) => this.children.sessions.handleEvent(event),
       approvalRequest: (params) => this.onApprovalRequest(params),
       questionRequest: (params) => this.onQuestionRequest(params),
@@ -582,6 +583,8 @@ export class AppController {
     stream.onOpen = () => {
       this.clearStreamGrace();
       this.host.patch({ connected: true, streamState: 'open' });
+      // 完成通知是实时信号；重连后补读事实态，恢复断线期间已结束的后台任务。
+      void this.children.sessions.refreshSessions();
       // 宽限期自愈成功：横幅里的「需要授权」已不成立，收起（无横幅时无害）。
       dismissAuthBanner();
       // 断连/刷新恢复（2026-11-01）：approval.request / question.request 是 live-only 通知

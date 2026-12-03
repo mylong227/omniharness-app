@@ -52,6 +52,7 @@ export class TurnOrchestration {
       return this.threadResult(result);
     } finally {
       if (threadId !== '') this.s.activeTurns.delete(threadId);
+      this.notifySessionsChanged(threadId);
     }
   }
 
@@ -62,11 +63,16 @@ export class TurnOrchestration {
    */
   public async forkThread(params: Record<string, unknown>): Promise<unknown> {
     await this.s.awaitPlugins();
-    const result = await this.s.runtime
-      .agent()
-      .fork(String(params['threadId'] ?? ''), String(params['prompt'] ?? ''));
-    this.s.threads.set(result.sessionId, result.sessionId);
-    return this.threadResult(result);
+    try {
+      const result = await this.s.runtime
+        .agent()
+        .fork(String(params['threadId'] ?? ''), String(params['prompt'] ?? ''));
+      this.s.threads.set(result.sessionId, result.sessionId);
+      return this.threadResult(result);
+    } finally {
+      // fork 的新 id 由内核产生，失败时也应通知客户端重新读取全局运行态。
+      this.notifySessionsChanged();
+    }
   }
 
   /** threads.get 无 limit 参数时的缺省页大小（2026-11-20 兼容洞闭合：不再无界返回全部）。 */
@@ -161,6 +167,17 @@ export class TurnOrchestration {
       this.s.activeTurns.delete(threadId);
       // B1：回合结束事件流落盘——读档缓存失效（下次翻页读新流）。
       invalidateEventsCache(threadId);
+      // 完成信号必须在运行锁释放后广播，其他窗口和已切走的视图才会拿到正确运行态。
+      this.notifySessionsChanged(threadId);
+    }
+  }
+
+  /** 导航刷新是旁路通知，传输已关闭时不能覆盖回合自身的成功或失败结果。 */
+  private notifySessionsChanged(sessionId?: string): void {
+    try {
+      this.s.options.transport.send({ jsonrpc: '2.0', method: 'sessions.changed', params: sessionId ? { sessionId } : {} });
+    } catch {
+      log.warn('sessions.changed.notify_failed');
     }
   }
 

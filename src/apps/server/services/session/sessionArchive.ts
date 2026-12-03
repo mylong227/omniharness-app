@@ -21,6 +21,8 @@ import { log } from '../../../../host/kernel/util.ts';
 import { SessionFileScanner } from './sessionFileScanner.ts';
 import { SessionScanCache } from './sessionScanCache.ts';
 import { WorkspaceIdentity } from '../../../../host/kernel/util.ts';
+import { SessionSummaryBuilder, type SessionSummary } from '../../../../host/kernel/util.ts';
+import type { SessionEvent } from '../../../../host/kernel/contracts.ts';
 
 /** 会话存档默认子目录（相对工作区）。 */
 const DEFAULT_SESSIONS_DIR = '.omniharness/sessions';
@@ -65,6 +67,8 @@ export interface SessionArchiveDeps {
   readonly configuredStorageDir: () => string | undefined;
   /** 进程内指标（磁盘无历史时回退）。 */
   readonly metrics?: Metrics | undefined;
+  /** 尚未落盘的运行中会话：读取实际持有该会话的 Agent 内存事件。 */
+  readonly liveSessions?: () => Promise<ReadonlyMap<string, readonly SessionEvent[]>>;
 }
 
 /**
@@ -83,6 +87,7 @@ export class SessionArchive {
   private readonly configuredStorageDir: () => string | undefined;
   /** 进程内指标（磁盘无历史时回退）。 */
   private readonly metrics: Metrics | undefined;
+  private readonly liveSessions: NonNullable<SessionArchiveDeps['liveSessions']>;
   /** 侧车存储（自定义标题 / 归档名单 / 置顶名单 / 用户指定顺序）：细节见 {@link SessionSidecars}。 */
   private readonly sidecars: SessionSidecars;
   /** 本进程是否已做过遗留临时文件清扫（只做一次）。 */
@@ -96,6 +101,7 @@ export class SessionArchive {
     this.storageLocation = deps.storageLocation;
     this.configuredStorageDir = deps.configuredStorageDir;
     this.metrics = deps.metrics;
+    this.liveSessions = deps.liveSessions ?? (() => Promise.resolve(new Map()));
     // 闭包**惰性**取目录：切换工作区后侧车路径自动跟随（与列表 / 用量同一口径）。
     this.sidecars = new SessionSidecars(() => this.storageLocation());
   }
@@ -198,16 +204,10 @@ export class SessionArchive {
     const requested = typeof workspace === 'string' ? workspace : undefined;
     const scope = requested === '*' ? undefined : (requested ?? '') || this.workspaceRoot();
     const dir = this.storageLocation();
-    if (dir === undefined) return { dir, sessions: [] };
-    try {
-      if (!(await stat(dir)).isDirectory()) return { dir, sessions: [] };
-    } catch {
-      return { dir, sessions: [] };
-    }
     // 每次进程生命周期内做一次**遗留临时文件清扫**（跨分区复制被打断留下的 `<dest>.<pid>.tmp`；
     // 按文件年龄判定，正在搬运的刚创建、不会被误删）。放在这里是因为它扫的就是本目录，
     // 且低频：一次 readdir + 最多几次 stat。见 {@link SessionArchiveLayout.sweepTempFiles}。
-    if (!this.sweptTempFiles) {
+    if (dir !== undefined && !this.sweptTempFiles) {
       this.sweptTempFiles = true;
       const removed = SessionArchiveLayout.sweepTempFiles(dir);
       if (removed > 0) log.warn('session.temp_files.swept', { dir, removed });
@@ -223,19 +223,29 @@ export class SessionArchive {
 
     // 并发解析（异步 IO 并行），结果按原目录序落表（Promise.all 保序）。
     // 目录可能在 stat 与 readdir 之间被删（测试/外部清理）：投成空列表，不抛未处理拒绝。
-    const mainNames: string[] = await SessionArchive.sessionFileNames(dir);
+    const mainNames: string[] = dir === undefined ? [] : await SessionArchive.sessionFileNames(dir);
     const mainRows = await Promise.all(
       mainNames.map((name) => {
         const id = name.replace(/\.jsonl$/, '');
-        return this.buildSession(join(dir, name), id, archivedSet.has(id), scope, titles, pinnedSet);
+        return this.buildSession(join(dir!, name), id, archivedSet.has(id), scope, titles, pinnedSet);
       }),
     );
     for (const row of mainRows) {
       if (row !== undefined && (includeMock || !row.mock)) sessions.push(row);
     }
+    // 首次模型调用结束前，存储可能只有锁文件；不能让已在运行的新任务从侧栏消失。
+    const storedIds = new Set(mainNames.map((name) => name.replace(/\.jsonl$/, '')));
+    for (const [id, events] of await this.liveSessions()) {
+      if (storedIds.has(id) || events.length === 0) continue;
+      // 已在归档目录的会话仍由下方归档扫描负责，不能补成第二条未归档记录。
+      if (dir !== undefined && existsSync(SessionArchiveLayout.archivedFileOf(dir, id))) continue;
+      const parsed = SessionSummaryBuilder.fromEvents(events);
+      const row = this.sessionInfo(id, parsed, Date.parse(parsed.updatedAt) || 0, false, scope, titles, pinnedSet);
+      if (row !== undefined && (includeMock || !row.mock)) sessions.push(row);
+    }
     // 归档会话现在住在 `archive/` 子目录里：日常列表（includeArchived=false）**整个目录都不扫**，
     // 连事件流都不解析；「已归档」组按需请求时才读。
-    if (includeArchived) {
+    if (includeArchived && dir !== undefined) {
       const archDir = SessionArchiveLayout.archiveDirOf(dir);
       const archNames: string[] = await SessionArchive.sessionFileNames(archDir);
       const archRows = await Promise.all(
@@ -276,7 +286,19 @@ export class SessionArchive {
   ): Promise<SessionInfo | undefined> {
     const scanned = await this.scanSessionFile(file);
     if (scanned === undefined) return undefined;
-    const parsed = scanned.parsed;
+    return this.sessionInfo(id, scanned.parsed, scanned.mtimeMs, archived, scope, titles, pinned);
+  }
+
+  /** 磁盘与运行中历史复用同一套作用域、标题和置顶规则。 */
+  private sessionInfo(
+    id: string,
+    parsed: SessionSummary,
+    mtimeMs: number,
+    archived: boolean,
+    scope: string | undefined,
+    titles: Readonly<Record<string, string>>,
+    pinned: ReadonlySet<string>,
+  ): SessionInfo | undefined {
     // 工作区过滤：有明确归属且**不指向同一个项目** ⇒ 该会话属于别的项目，不进本项目的列表。
     // 比较走 `WorkspaceIdentity`（归一拼写）：本机实测同一项目曾以 `D:\x` / `D:/x` / 跑测子目录
     // 三种拼写存在，字面量相等会把它们判成不同项目（用户报「没有按所属项目归类」）。
@@ -294,7 +316,7 @@ export class SessionArchive {
       ...parsed,
       label: t !== undefined && t !== '' ? t : parsed.label,
       // mtime 由缓存命中/解析时顺带返回：不再第二次 stat。
-      mtimeMs: scanned.mtimeMs,
+      mtimeMs,
       archived,
       pinned: pinned.has(id),
     };

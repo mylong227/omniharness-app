@@ -16,6 +16,7 @@ function stubHandlers(): StreamEventHandlers & {
   return {
     calls,
     call,
+    sessionsChanged: () => call('sessions.changed'),
     threadEvent: (e) => call('thread.event', e),
     approvalRequest: (p) => call('approval.request', p),
     questionRequest: (p) => call('question.request', p),
@@ -65,4 +66,10 @@ test('未登记的 method 静默忽略（服务端新增通知不崩旧前端）
   const h = stubHandlers();
   routeStreamMessage(envelope('future.thing', { a: 1 }), h);
   assert.equal(h.calls.length, 0);
+});
+
+test('回合收尾通知刷新全局会话列表，不作为对话内容追加', () => {
+  const h = stubHandlers();
+  routeStreamMessage(envelope('sessions.changed', { sessionId: 'background' }), h);
+  assert.deepEqual(h.calls, [{ name: 'sessions.changed', arg: undefined }]);
 });
