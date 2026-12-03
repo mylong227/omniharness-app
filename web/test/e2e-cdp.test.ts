@@ -94,7 +94,9 @@ test('E1 CDP：截图 → 视觉核对 → 操作回环（本机 Chrome，无第
     assert.ok(dispatched, 'E1 失败：CDP 点击 send 未触达 turns.run（输入未真正到达 app）');
 
     // 驱动流式（假后端事件），验证 app 对回环产生反应
-    await cdp.push({ method: 'thread.text_delta', params: { text: '正在分析…' } });
+    const sessionId = await cdp.evaluate("window.__RPC_CALLS__.find((call) => call.method === 'turns.run').params.threadId");
+    assert.equal(typeof sessionId, 'string');
+    await cdp.push({ method: 'thread.text_delta', params: { text: '正在分析…', sessionId } });
     const streaming = await cdp.waitFor("!!document.querySelector('.streaming-assistant .content')");
     assert.ok(streaming, 'E1 失败：流式卡片未出现（app 未响应操作回环）');
 

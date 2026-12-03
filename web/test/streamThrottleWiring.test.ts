@@ -24,7 +24,7 @@ function makeHost(initial: Record<string, unknown> = {}) {
     liveInputs: [],
     activeTool: null,
     busy: true,
-    // 2026-11-29 并行会话：增量可归属当前视图才会被接收（载荷不带 sessionId）。
+    // 执行器标注的 sessionId 必须与当前挂载会话一致。
     streamOwnedByView: true,
     ...initial,
   };
@@ -61,6 +61,7 @@ function makeServices() {
 function makeController(initial: Record<string, unknown> = {}) {
   const { host, state } = makeHost(initial);
   const ctrl = new SessionController(host as unknown as AppHost, makeServices() as unknown as AppServices);
+  ctrl.viewAttachment.attach('throttle-owner');
   return { ctrl, host, state };
 }
 
@@ -69,7 +70,7 @@ test('接线：高频增量被合并成有界刷新次数，且累计文本逐�
   const deltas = Array.from({ length: 500 }, (_, i) => `t${i};`);
   const expected = deltas.join('');
 
-  for (const delta of deltas) ctrl.appendTextDelta({ text: delta });
+  for (const delta of deltas) ctrl.appendTextDelta({ sessionId: 'throttle-owner', text: delta });
   const duringFlight = host.patchCount;
   ctrl.streamPhase('flush');
 
@@ -79,21 +80,21 @@ test('接线：高频增量被合并成有界刷新次数，且累计文本逐�
 
 test('接线：收尾 flush 之后到达的迟到增量一律无效（不复活流式卡片）', () => {
   const { ctrl, host, state } = makeController();
-  ctrl.appendTextDelta({ text: '前段' });
+  ctrl.appendTextDelta({ sessionId: 'throttle-owner', text: '前段' });
   ctrl.streamPhase('flush');
   const afterFlush = state.streamText;
 
   // 回合已结束（busy=false）后迟到的增量
   host.patch({ busy: false });
-  ctrl.appendTextDelta({ text: '迟到' });
+  ctrl.appendTextDelta({ sessionId: 'throttle-owner', text: '迟到' });
   ctrl.streamPhase('flush');
   assert.strictEqual(state.streamText, afterFlush, '停表后的迟到增量不得进入状态');
 });
 
 test('接线：未 flush 的缓冲不会凭空进入状态（节流是有意的），但 flush 一定补齐', () => {
   const { ctrl, state } = makeController();
-  ctrl.appendTextDelta({ text: 'a' });
-  ctrl.appendTextDelta({ text: 'b' });
+  ctrl.appendTextDelta({ sessionId: 'throttle-owner', text: 'a' });
+  ctrl.appendTextDelta({ sessionId: 'throttle-owner', text: 'b' });
   // 首条立即刷出；第二条可能仍在缓冲里——两种中间态都合法，但绝不能丢。
   ctrl.streamPhase('flush');
   assert.strictEqual(state.streamText, 'ab');
@@ -102,8 +103,8 @@ test('接线：未 flush 的缓冲不会凭空进入状态（节流是有意的�
 test('接线：空增量与非字符串 text 不产生刷新（避免无意义重渲染）', () => {
   const { ctrl, host } = makeController();
   const before = host.patchCount;
-  ctrl.appendTextDelta({ text: '' });
-  ctrl.appendTextDelta({ text: 42 });
+  ctrl.appendTextDelta({ sessionId: 'throttle-owner', text: '' });
+  ctrl.appendTextDelta({ sessionId: 'throttle-owner', text: 42 });
   ctrl.appendTextDelta({});
   assert.strictEqual(host.patchCount, before, '空/非法增量不得触发 patch');
 });

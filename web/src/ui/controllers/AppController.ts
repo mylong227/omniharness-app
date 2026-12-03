@@ -348,10 +348,7 @@ export class AppController {
     // SessionController 在 refreshSessions 里解除 busy，这里接上队列续发（与本地回合
     // finally 的 drain 同一口径）。
     sessions.onRemoteBusyCleared = () => composer.queueDrain();
-    // 并行会话（2026-11-29）：远端在跑会话的逐字流式只在「本页面没有别的本地回合」时安全
-    // （增量不带 sessionId，多回合并存无法归属）。SessionController 打开会话时据此决定
-    // streamOwnedByView，避免两条回合的字混进同一张流式卡片。
-    sessions.localRunCount = () => composer.runningCount();
+    // 流式归属由 SessionController 按执行器提供的 sessionId 校验。
     const browser = new BrowserController(this.host, this.services);
     // 打开 HTML 时默认直接进网页预览（文件标签仍保留源码视图，点标签可切回）。
     const files = new FileController(this.host, this.services, (path) =>

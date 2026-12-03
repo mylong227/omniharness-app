@@ -149,20 +149,13 @@ export class ComposerController {
    * 把「忙碌态」与「流式归属」同步进 App 状态（唯一的写入点，避免多处各改一半）。
    *
    * - `busy`：当前视图那个回合在不在跑（别的会话在跑不算）；
-   * - `streamOwnedByView`：全应用恰好一个回合在跑且属于当前视图——此时增量才写进流式缓冲。
-   *   两个回合重叠时增量无法归属（载荷不带 sessionId），一律丢弃；最终正文由回合结果补齐。
+   * - `streamOwnedByView`：当前视图有在跑回合；增量的会话归属由 ViewAttachment 单独校验。
    * @returns 无
    */
   private syncRunState(): void {
     const viewRun = this.runForView();
-    const only = this.runs.size === 1 ? [...this.runs.values()][0] : undefined;
     const remoteBusy = this.sessions.hasRemoteBusy();
-    // 0 个本地回合时，增量只可能来自「打开的在跑会话」（远端回合）；有 1 个且是当前视图的，
-    // 增量就是它的。其余情形（≥2 个回合、或唯一回合在别的会话）一律不可归属。
-    const ownedByView =
-      this.runs.size === 0
-        ? remoteBusy
-        : only !== undefined && viewRun !== undefined && only.key === viewRun.key;
+    const ownedByView = viewRun !== undefined || remoteBusy;
     this.host.patch({
       busy: viewRun !== undefined || remoteBusy,
       streamOwnedByView: ownedByView,

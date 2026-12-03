@@ -41,6 +41,10 @@ export class SessionController {
   private readonly ticker: SessionTicker;
   /** `loadThread` 的请求代际（后发请求递增；陈旧响应据此刻弃）。 */
   private loadGeneration = 0;
+  /** 全局会话列表的请求代数，与单个对话的加载代数分开持有。 */
+  private refreshGeneration = 0;
+  /** 完整列表请求被新刷新替代时，保留归档读取意图，直到最新完整响应生效。 */
+  private refreshArchived = false;
   /**
    * 打开「正在运行」的会话时记录的线程 id：此刻的 busy 属于**远端回合**（不是本页面发起的
    * runRound），它的自然收尾没有人写本地 busy:false。`refreshSessions` 看到 `sessions.list`
@@ -52,13 +56,6 @@ export class SessionController {
   private readonly runningSeen = new Set<string>();
   /** 远端回合（打开在跑会话）收尾后的联动钩子：组合根接 `ComposerController.queueDrain`。 */
   public onRemoteBusyCleared: (() => void) | null = null;
-  /**
-   * 本页面本地在跑回合数（组合根接 `ComposerController.runningCount`）。
-   *
-   * 用途：打开「正在运行」的会话时，只有**没有任何本地回合**在跑，逐字增量才可归属到这条
-   * 远端回合；否则并行重叠、无法归属（2026-11-29 并行会话改造）。
-   */
-  public localRunCount: (() => number) | null = null;
 
   /**
    * 清除远端忙碌登记（降级停止用）：登记不清的话，用户随后自己开的本地回合会被
@@ -166,14 +163,13 @@ export class SessionController {
   public appendTextDelta(params: Record<string, unknown>): void {
     // 已摘视图：迟到增量属于上一回合，连缓冲都不该进（见 ViewAttachment）。
     if (this.viewAttachment.detached) return;
-    // 增量是否可归属到当前视图：并行会话下两个回合重叠时**无法**归属（载荷不带 sessionId，
-    // 内核回调只有 text），此时一律丢弃——宁可这一屏不逐字、也不能把别的会话的字混进来。
-    // 最终正文由回合结果（applySuccess / thread.event）补齐，不会丢内容。
     if (!this.host.getState().busy || !this.host.getState().streamOwnedByView) {
       // 非忙碌 / 不可归属：顺手丢弃缓冲，让此后任何迟到增量连缓冲都进不去。
       this.stream.discard();
       return;
     }
+    // 以执行器标注的会话归属过滤；不能用本窗口的在跑数量推断服务端所有增量。
+    if (!this.viewAttachment.owns(params['sessionId'])) return;
     const text = typeof params.text === 'string' ? params.text : '';
     this.stream.push(text);
   }
@@ -199,8 +195,8 @@ export class SessionController {
    */
   public updateToolInput(params: Record<string, unknown>): void {
     if (this.viewAttachment.detached) return;
-    // 工具增量同理：不可归属时不往当前视图里塞半张卡（并行重叠期）。
-    if (!this.host.getState().streamOwnedByView) return;
+    if (!this.host.getState().busy || !this.host.getState().streamOwnedByView) return;
+    if (!this.viewAttachment.owns(params['sessionId'])) return;
     this.host.patch((s) => ({ liveInputs: this.services.reducers.mergeToolInput(s.liveInputs, params) }));
   }
 
@@ -211,15 +207,20 @@ export class SessionController {
    * @returns 异步完成
    */
   public async refreshSessions(includeArchived = false): Promise<void> {
+    if (includeArchived) this.refreshArchived = true;
+    const requestedArchived = this.refreshArchived;
+    const generation = ++this.refreshGeneration;
     try {
       // 显示范围来自本机偏好（当前项目 / 全部项目）：服务端据此过滤或全量返回。
       const scope = SessionsScope.read();
       const r = await this.services.api.sessions.listSessions({
-        includeArchived,
+        includeArchived: requestedArchived,
         ...(SessionsScope.workspaceParam(scope) !== undefined
           ? { workspace: SessionsScope.workspaceParam(scope) }
           : {}),
       });
+      if (generation !== this.refreshGeneration || scope !== SessionsScope.read()) return;
+      if (requestedArchived) this.refreshArchived = false;
       const fromDisk: SessionEntry[] = r.sessions.map((s) => ({
         id: s.sessionId,
         label: s.label || s.sessionId,
@@ -235,7 +236,8 @@ export class SessionController {
         archived: s.archived === true,
         pinned: s.pinned === true,
       }));
-      this.host.patch((s) => ({ sessions: this.services.reducers.mergeSessions(s.sessions, fromDisk) }));
+      this.host.patch((s) => generation === this.refreshGeneration
+        ? { sessions: this.services.reducers.mergeSessions(s.sessions, fromDisk) } : {});
       // 后台回合完成提醒（2026-11-17 粘性批次）：运行态 true→false 的下降沿补一条站内 toast。
       // 桌面通知只覆盖本页面发起的回合（applySuccess）；浏览器端切到别的会话干活时，
       // 后台会话完成此前是无声的。当前会话的收尾不在此提醒（applySuccess / 远端解忙各自处理）。
@@ -337,6 +339,7 @@ export class SessionController {
       // 这条会话是否在跑：取自最近一次 sessions.list 的真实运行态
       // （服务端以 activeTurns 维护，非猜测）。
       const remoteRunning = this.host.getState().sessions.find((x) => x.id === id)?.running === true;
+      this.stream.discard();
       this.viewAttachment.attach(id);
       this.host.patch({
         currentThreadId: id,
@@ -349,8 +352,8 @@ export class SessionController {
         // 打开在跑会话时 thread.text_delta 全部被 appendTextDelta 丢弃（!busy 才接收），
         // 用户看到的是静止的旧历史 + 无停止按钮，直到下一回合开始。
         busy: remoteRunning,
-        // 逐字增量可归属的条件：这条远端回合是唯一在跑的回合（本页面没有别的本地回合）。
-        streamOwnedByView: remoteRunning && (this.localRunCount?.() ?? 0) === 0,
+        // 每条增量都带会话标识，可与其他本地/远端回合安全并行。
+        streamOwnedByView: remoteRunning,
         activeTool: null,
         historyHasMore: r.hasMore === true,
         oldestEventId: items[0]?.id ?? null,
@@ -461,6 +464,7 @@ export class SessionController {
     // 新建同样会替换当前视图：此前 loadThread 的迟到结果不得把旧会话恢复回来。
     this.loadGeneration += 1;
     // 立刻摘视图：此后该回合迟到的收尾 / 流式事件都不该回到这个新视图（见 ViewAttachment）。
+    this.stream.discard();
     this.viewAttachment.detach();
     this.host.patch({
       currentThreadId: null,

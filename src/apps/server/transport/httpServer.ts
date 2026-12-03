@@ -655,14 +655,8 @@ export class HttpServer {
       response.writeHead(400).end(AppText.t('缺少 path 查询参数'));
       return;
     }
-    let decoded: string;
-    try {
-      decoded = decodeURIComponent(rel);
-    } catch {
-      response.writeHead(400).end(AppText.t('path 解码失败'));
-      return;
-    }
-    const resolved = SafeFs.safeResolve(ws, decoded);
+    // URLSearchParams 已按查询参数规则解码；再次解码会改变合法文件名中的百分号。
+    const resolved = SafeFs.safeResolve(ws, rel);
     if (!resolved.ok) {
       // 越界/缺失：403/404 区分；其他错误统一 500。
       const status =
@@ -674,13 +668,12 @@ export class HttpServer {
       response.writeHead(status).end(resolved.error);
       return;
     }
-    const fileName = decoded.split(/[\\/]/).pop() || 'download';
+    const fileName = rel.split(/[\\/]/).pop() || 'download';
     // RFC 5987 中文/特殊字符文件名：用 ASCII 兜底 + utf-8 编码（浏览器双解析时取 utf-8）。
-    const encoded = encodeURIComponent(fileName);
     response.writeHead(200, {
-      'Content-Type': this.contentType(decoded) || 'application/octet-stream',
+      'Content-Type': this.contentType(rel) || 'application/octet-stream',
       'Content-Length': String(resolved.size),
-      'Content-Disposition': `attachment; filename="${fileName.replace(/[\r\n"]/g, '_')}"; filename*=UTF-8''${encoded}`,
+      'Content-Disposition': HttpServer.attachmentDisposition(fileName),
       'Cache-Control': 'no-store',
     });
     try {
@@ -689,6 +682,14 @@ export class HttpServer {
       // 客户端中断 / 读盘失败：headers 已发出，直接销毁连接；路由层不再写第二份响应。
       response.destroy();
     }
+  }
+
+  /** ASCII 兜底用于 HTTP 头，原文件名只放入 RFC 5987 编码字段。 */
+  private static attachmentDisposition(fileName: string): string {
+    const fallback = fileName.replace(/[^\x20-\x7e]|["\\]/g, '_');
+    const encoded = encodeURIComponent(fileName).replace(/['()*]/g, (character) =>
+      '%' + character.charCodeAt(0).toString(16).toUpperCase());
+    return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
   }
 
   /**

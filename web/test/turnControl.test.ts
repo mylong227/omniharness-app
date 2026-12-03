@@ -463,7 +463,7 @@ test('SessionController.appendTextDelta：回合结束后到达的迟到增量�
   // SessionController 经 highlight → deps 读 window（UMD 全局），故先种最小桩再动态加载。
   globalThis.window = globalThis.window ?? { React: { createElement: () => ({}) } };
   const { SessionController: SessionControllerClass } = await import('../src/ui/controllers/SessionController.ts');
-  const { host, state } = makeHost([], { busy: true, streamOwnedByView: true });
+  const { host, state } = makeHost([], { busy: true, streamOwnedByView: true, threadId: 'stream-owner' });
   const services = {
     api: {},
     toast: () => {},
@@ -478,11 +478,12 @@ test('SessionController.appendTextDelta：回合结束后到达的迟到增量�
     host as unknown as AppHost,
     services as unknown as AppServices,
   );
-  sessions.appendTextDelta({ text: '进行中' });
+  sessions.viewAttachment.attach('stream-owner');
+  sessions.appendTextDelta({ text: '进行中', sessionId: 'stream-owner' });
   assert.strictEqual(state.streamText, '进行中', '回合进行中必须累积增量');
   // 用户点「停止」后 busy 立即为 false：此后的迟到增量一律丢弃（否则流式卡片会被重新点亮）。
   host.patch({ busy: false, streamText: '' });
-  sessions.appendTextDelta({ text: '迟到' });
+  sessions.appendTextDelta({ text: '迟到', sessionId: 'stream-owner' });
   assert.strictEqual(state.streamText, '', '回合结束后不得再累积增量');
 });
 

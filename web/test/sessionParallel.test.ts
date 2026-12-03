@@ -7,8 +7,7 @@
 // 这一层是本次改动的"政策点"：
 //   · 别的会话在跑 ⇒ 当前视图发送立即开跑（并行），不排队、不插话；
 //   · 同一会话在跑 ⇒ 仍旧按聊天模式分流（排队 / 插话），不得并出第二个回合；
-//   · 两个回合重叠时 `streamOwnedByView=false`（增量不带 sessionId，无法归属 ⇒ 不逐字，
-//     最终正文由回合结果补齐）；
+//   · 两个回合重叠时保持当前视图逐字输出，增量按 sessionId 归属过滤；
 //   · 后台会话收尾不得清掉当前视图的忙碌态；停止只停当前视图那一个。
 //
 // 直跑 `npx vitest run --project fast web/test/sessionParallel.test.ts`。
@@ -138,7 +137,7 @@ test('并行会话：切到另一个会话发送时立即开跑，不排队', as
   assert.strictEqual(state.busy, true, '当前视图自己的回合在跑');
 
   // 两个回合重叠：增量无法归属（载荷不带 sessionId）⇒ 不逐字。
-  assert.strictEqual(state.streamOwnedByView, false, '重叠期间不逐字，避免串台');
+  assert.strictEqual(state.streamOwnedByView, true, '重叠期间仍接收本会话增量，按 sessionId 隔离');
 
   gates[0]!.resolve({ threadId: 't1' });
   gates[1]!.resolve({ threadId: 't2' });
@@ -223,7 +222,7 @@ test('并行会话：新会话回合在跑时点「新建」再发一条，必�
   assert.ok(b.startsWith('sess_'), '新会话执行前必须确定 id');
   assert.notEqual(a, b, '不同任务必须使用不同 id');
   assert.strictEqual(state.busy, true, '新会话自己的回合在跑');
-  assert.strictEqual(state.streamOwnedByView, false, '两个回合重叠 ⇒ 不逐字');
+  assert.strictEqual(state.streamOwnedByView, true, '两个回合重叠时仍允许当前会话的已标注增量');
 
   gates[0]!.resolve({ threadId: a });
   gates[1]!.resolve({ threadId: b });

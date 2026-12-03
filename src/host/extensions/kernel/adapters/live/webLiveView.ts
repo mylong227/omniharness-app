@@ -34,6 +34,7 @@ export class WebLiveView implements ToolInputSink {
    */
   public onToolInput(delta: ToolInputDelta): void {
     this.broadcaster.notify('thread.tool_input', {
+      sessionId: delta.sessionId ?? null,
       id: delta.id ?? null,
       name: delta.name ?? null,
       partialJson: delta.partialJson,
@@ -48,9 +49,10 @@ export class WebLiveView implements ToolInputSink {
    * `thread.tool_input` 同类——不进日志、不落盘，丢了也不影响会话正确性。
    *
    * @param text 模型文本增量（**增量片段**，非累积全文；累加由消费方负责）
+   * @param sessionId 执行器提供的会话归属，不能从本地窗口数量推断。
    * @returns 无返回值。
    */
-  public onTextDelta(text: string): void {
-    this.broadcaster.notify('thread.text_delta', { text });
+  public onTextDelta(text: string, sessionId?: string): void {
+    this.broadcaster.notify('thread.text_delta', { text, sessionId: sessionId ?? null });
   }
 }

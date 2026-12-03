@@ -4,7 +4,7 @@
 //
 // 回合进行中点「+ 新建」时，视图确实清空了，但**几秒后又被拽回来**：`ComposerController.send`
 // 拿到 `res.threadId` 后无条件写回 `currentThreadId` 并 `navigate`，同时 SSE 仍在推该回合的
-// `thread.event` / `thread.text_delta` / `thread.tool_input`——这三类事件**不带 threadId**，
+// `thread.event` / `thread.text_delta` / `thread.tool_input`——迟到事件曾缺少可校验的会话归属，
 // 客户端无从分辨是谁的，于是被用户放弃的回合把自己的视图"复活"了。
 //
 // 解法：把"视图挂在哪个回合上"变成可比较的**代数**——新建 / 切会话时 `detach()`（代数 +1），
@@ -24,7 +24,7 @@
  * 只有用户显式点「新建」（`SessionController.newSession`）才摘；加载某条会话（`loadThread`）
  * 会重新挂上。
  *
- * 用法：发送回合前 `attach()` 拿代数 → 收尾时比对 `epoch()`；流式回调只看 `detached`。
+ * 用法：发送回合前 `attach()` 拿代数 → 收尾时比对 `epoch()`；流式回调通过 `owns(sessionId)` 同时检查挂载状态与会话归属。
  */
 export class ViewAttachment {
   /** 当前代数（每次 detach 自增）。 */
@@ -58,6 +58,11 @@ export class ViewAttachment {
    */
   public get detached(): boolean {
     return this.isDetached;
+  }
+
+  /** 仅接收执行器明确标注为当前会话的增量；缺失归属时保持静默。 */
+  public owns(sessionId: unknown): boolean {
+    return !this.isDetached && this.threadId !== null && this.threadId !== '' && sessionId === this.threadId;
   }
 
   /**
