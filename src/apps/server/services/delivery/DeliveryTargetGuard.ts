@@ -6,8 +6,10 @@ import { DeliveryGit } from './DeliveryGit.ts';
 export class DeliveryTargetGuard {
   public constructor(private readonly git: DeliveryGit) {}
 
-  public async capture(repo: string): Promise<{ ref: string; commit: string }> {
-    const ref = await this.git.run(repo, ['symbolic-ref', 'HEAD']);
+  public async capture(repo: string, expectedRef?: string): Promise<{ ref: string; commit: string }> {
+    if (expectedRef !== undefined && !expectedRef.startsWith('refs/heads/')) throw new Error('Expected a local target branch');
+    const ref = expectedRef ?? await this.git.run(repo, ['symbolic-ref', 'HEAD']);
+    await this.git.run(repo, ['check-ref-format', ref]);
     const commit = await this.git.run(repo, ['rev-parse', '--verify', ref]);
     return { ref, commit };
   }

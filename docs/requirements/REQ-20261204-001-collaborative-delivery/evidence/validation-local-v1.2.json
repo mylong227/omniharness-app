@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-04",
+  "timezone": "Asia/Shanghai",
+  "branch": "feat/local-collaborative-delivery-v12",
+  "base_commit": "87dc59787adbe4273d33c0cec1b53d583c87e595",
+  "scope": "original native checks; fast and delivery projects; Chrome workflow not enabled",
+  "full_verify": false,
+  "finished": true,
+  "node": "24.22.1",
+  "npm": "11.19.1",
+  "source_diff_sha256": "0db36320f7c40193f8e1e123eb18cbc4bb5248445767b5af5f26dff1cdbeb501",
+  "checks": [
+    {
+      "command": [
+        "npm",
+        "run",
+        "kernel:check"
+      ],
+      "exit_code": 0,
+      "seconds": 3.72,
+      "metadata": "20261204-194648-502861-fe73f284.json",
+      "log": "20261204-194648-502861-fe73f284.log",
+      "log_sha256": "4b687d179fa22cdd66136c2d125890c657c3ddf9e792fe4aced1c13fedc0e915",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "docs:check"
+      ],
+      "exit_code": 0,
+      "seconds": 1.45,
+      "metadata": "20261204-194652-339001-4ad4fcfc.json",
+      "log": "20261204-194652-339001-4ad4fcfc.log",
+      "log_sha256": "37b8c33e1b1578af5961a4ee0e0c60a9b916c78b1944c784a7c032e5cbf5c43f",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "typecheck"
+      ],
+      "exit_code": 0,
+      "seconds": 11.06,
+      "metadata": "20261204-194653-904691-8c83650e.json",
+      "log": "20261204-194653-904691-8c83650e.log",
+      "log_sha256": "9bc92e9dc4bf9834b9e3feba81f43b820bc549e822f22ad860b60a9d78fe713a",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "check:exports"
+      ],
+      "exit_code": 0,
+      "seconds": 4.25,
+      "metadata": "20261204-194705-081841-c7d21f04.json",
+      "log": "20261204-194705-081841-c7d21f04.log",
+      "log_sha256": "70e3eb3687e00c941edf25a6504d5e4ec47b6e9bdde90ab4196aedd96ef2c21b",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "web:test",
+        "--",
+        "--project",
+        "fast",
+        "--project",
+        "delivery"
+      ],
+      "exit_code": 0,
+      "seconds": 476.3,
+      "metadata": "20261204-194709-450266-9587fad6.json",
+      "log": "20261204-194709-450266-9587fad6.log",
+      "log_sha256": "f5fc5e9e9bb63e8d680db435773688d47678d5073bdba61be41933fcfcb8b2d0",
+      "passed_tests": 1123
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "exit_code": 0,
+      "seconds": 5.06,
+      "metadata": "20261204-195505-863341-c97a9800.json",
+      "log": "20261204-195505-863341-c97a9800.log",
+      "log_sha256": "c544f3667d88544df76393b7bb7142275dfe0c7b7b9c1a1aac8c1121e843dc49",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "build:web"
+      ],
+      "exit_code": 0,
+      "seconds": 3.27,
+      "metadata": "20261204-195511-026464-305a68ed.json",
+      "log": "20261204-195511-026464-305a68ed.log",
+      "log_sha256": "5045b9ecb25ddeaccd0d269c57fa6babb77d0bc1babaea47fd1a890cf175df00",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "smoke"
+      ],
+      "exit_code": 0,
+      "seconds": 6.31,
+      "metadata": "20261204-195514-413421-185dd3cb.json",
+      "log": "20261204-195514-413421-185dd3cb.log",
+      "log_sha256": "8f458c5a969cacdb6b834f8eb54289c1544879dc51876a7d2ca554569be66611",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "desktop:build"
+      ],
+      "exit_code": 0,
+      "seconds": 2.56,
+      "metadata": "20261204-195520-848018-41c2ed15.json",
+      "log": "20261204-195520-848018-41c2ed15.log",
+      "log_sha256": "3dabae58130ee97e8110375cd252ec48fac70343a1cf13ec0c2769edabe70dd0",
+      "passed_tests": null
+    },
+    {
+      "command": [
+        "npm",
+        "run",
+        "desktop:test"
+      ],
+      "exit_code": 0,
+      "seconds": 4.92,
+      "metadata": "20261204-195523-511005-f5fc748c.json",
+      "log": "20261204-195523-511005-f5fc748c.log",
+      "log_sha256": "9eae0cc7b715431bcacd7e0be96ff9ffad62940f373e071cf55a440526bd7c04",
+      "passed_tests": null
+    }
+  ],
+  "exit_code": 0
+}

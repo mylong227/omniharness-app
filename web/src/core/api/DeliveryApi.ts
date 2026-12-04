@@ -1,11 +1,13 @@
 import type { ApiTransport } from './rpcTransport.ts';
 import type { DeliveryOrder } from '../../../../src/types/delivery/DeliveryOrder.ts';
 import type { DeliverySnapshot } from '../../../../src/types/delivery/DeliverySnapshot.ts';
+import type { CollaborationReply } from '../../../../src/types/delivery/CollaborationReply.ts';
 
 /** Delivery protocol adapter, including scoped invalidation notifications. */
 export class DeliveryApi {
   private readonly listeners = new Set<(repo: string) => void>();
   public constructor(private readonly rpc: ApiTransport) {}
+  public collaborate(op: string, input: Record<string, unknown> = {}, repo?: string): Promise<CollaborationReply> { return this.rpc('delivery.collaboration', { ...input, op, ...(repo === undefined ? {} : { repo }) }); }
   public subscribe(listener: (repo: string) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   public notify(params: Record<string, unknown>): void { if (typeof params['repo'] === 'string') for (const listener of this.listeners) listener(params['repo']); }
   public list(repo?: string): Promise<DeliverySnapshot> { return this.rpc('delivery.list', repo === undefined ? {} : { repo }); }

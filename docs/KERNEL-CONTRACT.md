@@ -5,7 +5,7 @@
 > `npm run kernel:check` 第 7 条强制单点、第 8 条拒绝生成物漂移、第 9 条拒绝「已承诺能力的同名副本」）；
 > 内核切片清掉、app 仍需要的能力收留于 **`src/host/extensions/`**（app 自有扩展层，原 `kernel-compat/`，
 > M27 兼容层清零后更名；归属契约见[其 README](../src/host/extensions/README.md)）。
-> 后端 RPC 面由 **22 个域模块声明式注册**（138 方法，parity 快照钉住）。
+> 后端 RPC 面由 **22 个域模块声明式注册**（139 方法，parity 快照钉住）。
 >
 > **2026-11-29 内核同步（alpha.55 → alpha.56，R36 收口）**：`cmp_utf16` / `utf16_len` /
 > `utf16_prefix` 从 `FsScan.rs` 收进共享 `TextUtf16`（R36 三处使用与后续镜像 JS 字符串语义的

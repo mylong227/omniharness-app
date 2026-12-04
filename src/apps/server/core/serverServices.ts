@@ -76,15 +76,15 @@ export class ServerServices {
   private deliveryCache: DeliveryService | undefined;
 
   public get delivery(): DeliveryService {
-    this.deliveryCache ??= new DeliveryService(() => this.configStore.workspace(), () => this.runtime.graphPorts(), () => this.deliveryFactory(), (event, params) => this.options.transport.send(jsonRpc.notify(event, params)));
+    this.deliveryCache ??= new DeliveryService(() => this.configStore.workspace(), () => this.runtime.graphPorts(), (model) => this.deliveryFactory(model), (event, params) => this.options.transport.send(jsonRpc.notify(event, params)));
     return this.deliveryCache;
   }
 
   public async closeDeliveries(): Promise<void> { await this.deliveryCache?.close(); }
 
-  private deliveryFactory(): DeliveryRuntimeFactory {
+  private deliveryFactory(override?: import('../../../host/kernel/contracts.ts').ModelPort): DeliveryRuntimeFactory {
     const config = this.liveRuntimeConfig();
-    const model = this.modelCatalog.resolveOverride() ?? config.model;
+    const model = override ?? this.modelCatalog.resolveOverride() ?? config.model;
     const approvals = this.runtime.resolveApprovals(config);
     const profile = (this.configStore.fileConfig().sandbox ?? 'policy') as SandboxProfile;
     const decisionEnginePort = this.resolveDecisionEnginePort(config);

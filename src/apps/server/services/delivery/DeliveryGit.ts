@@ -11,13 +11,13 @@ export class DeliveryGit {
 
   public constructor(private readonly temp: string) { mkdirSync(temp, { recursive: true }); }
 
-  public async run(cwd: string, args: readonly string[], signal?: AbortSignal, overrides?: NodeJS.ProcessEnv): Promise<string> {
+  public async run(cwd: string, args: readonly string[], signal?: AbortSignal, overrides?: NodeJS.ProcessEnv, preserveWhitespace = false): Promise<string> {
     const env: NodeJS.ProcessEnv = { ...process.env };
     for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE']) delete env[name];
     Object.assign(env, overrides);
     const result = await AsyncChildProcess.spawnSyncAsync('git', [...args], { cwd, env, encoding: 'utf8', timeout: 120000, ...(signal === undefined ? {} : { signal }) });
     if (result.status !== 0 || result.error !== undefined) throw new Error(SecretRedactor.redactText(result.stderr || result.error?.message || AppText.t('Git 操作失败')));
-    return result.stdout.trim();
+    return preserveWhitespace ? result.stdout : result.stdout.trim();
   }
 
   public async root(cwd: string): Promise<string> {

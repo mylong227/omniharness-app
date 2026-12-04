@@ -62,13 +62,13 @@ function readText(file: string): string {
 function collectMarkdown(dir: string, out: string[] = []): string[] {
   const absolute = join(ROOT, dir);
   if (!existsSync(absolute)) return out;
-  for (const name of readdirSync(absolute)) {
-    const relative = join(dir, name);
-    if (name.endsWith('.md')) {
+  for (const entry of readdirSync(absolute, { withFileTypes: true })) {
+    const relative = join(dir, entry.name);
+    if (entry.isFile() && entry.name.endsWith('.md')) {
       out.push(relative);
       continue;
     }
-    collectMarkdown(relative, out);
+    if (entry.isDirectory()) collectMarkdown(relative, out);
   }
   return out;
 }

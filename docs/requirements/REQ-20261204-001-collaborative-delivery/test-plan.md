@@ -218,3 +218,9 @@
 ```
 
 当前全部64个设计用例状态：未执行。当前24组回归锚点状态：已核对源码定义，未在本轮执行。以后填充真实收据时必须保留本轮基线与历史失败证据。
+
+## v1.2本地首版实际运行记录
+
+最终在Node 24.22.1/npm 11.19.1按原生组顺序运行fast和delivery，共1123项通过。新增覆盖预算原子性/未知占额/账本损坏、成员鉴权与撤权、跨仓库合同/候选/联合检查、返修复用/根链限制、PR响应丢失/人工正文/过期提交、前端编辑冲突与卸载。源码用例分别为`tests/collaborativeDelivery.test.ts`、`tests/collaborationRemote.test.ts`和`web/test/collaborationController.test.ts`；旧用例没有放宽断言或超时。
+
+各条命令、初次失败与最终复跑见[实施验证收据](evidence/implementation-validation.md)。本节不将未执行的真实GitHub、供应商账单、TLS、人工视觉及Chrome用例标为通过，云端用例仍延期。

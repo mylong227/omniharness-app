@@ -98,8 +98,9 @@ export class DeliveryProject {
     if (existing !== undefined) return existing;
     const goal = DeliveryInput.text(params['goal'], AppText.t('目标'));
     const checks = DeliveryInput.checks(params['checks']);
-    const target = await new DeliveryTargetGuard(this.git).capture(this.repo);
-    const base = target.commit;
+    const target = await new DeliveryTargetGuard(this.git).capture(this.repo, typeof params['targetRef'] === 'string' ? params['targetRef'] : undefined);
+    if (params['baseArtifact'] !== undefined && (typeof params['baseArtifact'] !== 'string' || !/^[a-f0-9]{40,64}$/.test(params['baseArtifact']))) throw new Error('Invalid base artifact');
+    const base = typeof params['baseArtifact'] === 'string' ? await this.git.run(this.repo, ['rev-parse', '--verify', params['baseArtifact'] + '^{commit}']) : target.commit;
     const now = new Date().toISOString();
     const acceptance = DeliveryInput.strings(params['acceptance'] ?? [goal], AppText.t('验收项'));
     return this.repository.add({

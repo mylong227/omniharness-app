@@ -38,8 +38,8 @@ import { installAuthRequiredBanner } from './ui/authRequiredBanner.ts';
 // 令牌安置（2026-11-06 审计 P2）：URL ?token= 存在时先收进覆盖层 + sessionStorage 并把
 // token 从地址栏抹掉（防进历史/屏幕共享/复制外泄），再挂载应用——任何早于本行的
 // authToken.resolve() 都还读得到 URL，但挂载后的请求与刷新都走持久化层。
-authToken.adoptFromUrl();
-installAuthRequiredBanner();
+const teamPortal = new URLSearchParams(location.search).get('team') === '1';
+if (!teamPortal) { authToken.adoptFromUrl(); installAuthRequiredBanner(); }
 
 // 全局未处理 rejection 兜底（2026-11-17 全面 review，与后端 crashGuard 同思路）：此前任何
 // 一处漏写 catch 的 Promise 都会静默消失（控制台无提示、用户无感知）。这里统一记日志并派发
@@ -53,5 +53,9 @@ window.addEventListener('unhandledrejection', (ev) => {
 
 const root = document.getElementById('root');
 if (root) {
-  mountApp(root);
+  if (teamPortal) {
+    void import('./ui/features/collaboration/TeamDeliveryPortal.tsx').then(({ mountTeamDeliveryPortal }) => mountTeamDeliveryPortal(root));
+  } else {
+    mountApp(root);
+  }
 }

@@ -6,6 +6,7 @@ export function deliveryModule(): ServerModule {
   return {
     name: 'delivery',
     register(ctx) {
+      ctx.rpc('delivery.collaboration', async (params) => (await ctx.services.delivery.collaboration(params['repo'])).dispatch('local-owner', params));
       const project = (params: Record<string, unknown>) => ctx.services.delivery.project(params['repo']);
       const id = (params: Record<string, unknown>) => DeliveryInput.text(params['id'], '交付单 id', 100);
       ctx.rpc('delivery.list', async (params) => (await project(params)).list());

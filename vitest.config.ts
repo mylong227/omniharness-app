@@ -56,7 +56,7 @@ function collectChromeTests(): string[] {
 
 const CHROME_TESTS = collectChromeTests();
 // Real Git/worktree cases own subprocesses and ports. Keep them separate from DOM workers.
-const DELIVERY_TESTS = ['tests/deliveryCenter.test.ts', 'tests/deliveryRequirements.test.ts'];
+const DELIVERY_TESTS = ['tests/deliveryCenter.test.ts', 'tests/deliveryRequirements.test.ts', 'tests/collaborativeDelivery.test.ts'];
 
 export default defineConfig({
   test: {

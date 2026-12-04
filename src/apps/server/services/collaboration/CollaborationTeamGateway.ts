@@ -1,0 +1,62 @@
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
+import { readFileSync, realpathSync, existsSync } from 'node:fs';
+import { resolve, relative, isAbsolute, extname } from 'node:path';
+import type { CollaborationReply } from '../../../../types/delivery/CollaborationReply.ts';
+import { SecretRedactor } from '../../../../host/kernel/util.ts';
+import { CollaborationAccess } from './CollaborationAccess.ts';
+import { CollaborationInput } from './CollaborationInput.ts';
+
+/** Dedicated member surface; never exposes legacy RPC, event streams or host file routes. */
+export class CollaborationTeamGateway {
+  private server: Server | undefined;
+  private address: string | null = null;
+  public constructor(private readonly access: CollaborationAccess, private readonly dispatch: (actor: string, input: Record<string, unknown>) => Promise<CollaborationReply>) {}
+  public url(): string | null { return this.address; }
+  public async start(port: number, webRoot?: string): Promise<string> {
+    if (this.server) { if (this.address) return this.address; throw new Error('Member listener is starting; refresh before retrying'); }
+    const candidates = webRoot ? [webRoot] : [resolve(import.meta.dirname, '../../../../../web/dist'), resolve(import.meta.dirname, '../../../../../../web/dist'), resolve(process.cwd(), 'web/dist')];
+    const root = candidates.find((path) => existsSync(resolve(path, 'index.html')));
+    if (!root) throw new Error('Build web assets or configure the public webRoot before starting team access');
+    const publicRoot = realpathSync(root);
+    const server = createServer((request, response) => { void this.handle(publicRoot, request, response); });
+    this.server = server;
+    try {
+      await new Promise<void>((accept, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', () => { server.removeListener('error', reject); accept(); }); });
+      const address = server.address(); if (!address || typeof address === 'string') throw new Error('No team listener address');
+      this.address = 'http://127.0.0.1:' + address.port + '/?team=1'; return this.address;
+    } catch (error) { this.server = undefined; throw error; }
+  }
+  public async close(): Promise<void> {
+    const server = this.server; this.server = undefined; this.address = null;
+    if (!server) return;
+    server.closeAllConnections(); await new Promise<void>((done) => { server.close(() => done()); });
+  }
+  private async handle(root: string, request: IncomingMessage, response: ServerResponse): Promise<void> {
+    try {
+      response.setHeader('X-Content-Type-Options', 'nosniff'); response.setHeader('Referrer-Policy', 'no-referrer'); response.setHeader('Cache-Control', 'no-store');
+      const url = new URL(request.url ?? '/', 'http://' + request.headers.host);
+      if (request.method === 'POST' && url.pathname === '/api') {
+        const origin = request.headers.origin;
+        const host = request.headers.host;
+        if (origin && new URL(origin).host !== host) { this.json(response, 403, { error: 'Origin denied' }); return; }
+        const authorization = request.headers.authorization;
+        if (!authorization?.startsWith('Bearer ')) { this.json(response, 401, { error: 'Member authentication required' }); return; }
+        const actor = this.access.authenticate(authorization.slice(7));
+        const chunks: Buffer[] = []; let size = 0;
+        for await (const raw of request) { const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw)); size += chunk.length; if (size > 512000) throw new Error('Request too large'); chunks.push(chunk); }
+        const input = CollaborationInput.record(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown);
+        this.json(response, 200, await this.dispatch(actor, input)); return;
+      }
+      if (request.method !== 'GET' || !(url.pathname === '/' || url.pathname.startsWith('/assets/'))) { this.json(response, 404, { error: 'Not found' }); return; }
+      if (url.pathname === '/' && url.searchParams.get('team') !== '1') { response.writeHead(302, { Location: '/?team=1' }); response.end(); return; }
+      const requested = url.pathname === '/' ? resolve(root, 'index.html') : resolve(root, '.' + decodeURIComponent(url.pathname));
+      if (!existsSync(requested)) { this.json(response, 404, { error: 'Not found' }); return; }
+      const file = realpathSync(requested), offset = relative(root, file);
+      if (offset.startsWith('..') || isAbsolute(offset)) throw new Error('Asset path denied');
+      const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+      const type = types[extname(file)]; if (!type) { this.json(response, 404, { error: 'Not found' }); return; }
+      response.writeHead(200, { 'Content-Type': type }); response.end(readFileSync(file));
+    } catch (error) { if (!response.headersSent) this.json(response, 403, { error: SecretRedactor.redactText(error instanceof Error ? error.message : String(error)) }); else response.end(); }
+  }
+  private json(response: ServerResponse, status: number, body: unknown): void { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(body)); }
+}

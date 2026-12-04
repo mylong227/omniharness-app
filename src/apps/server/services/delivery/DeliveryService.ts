@@ -7,6 +7,9 @@ import { DeliveryGit } from './DeliveryGit.ts';
 import { DeliveryCapacity } from './DeliveryCapacity.ts';
 import { DeliveryProject } from './DeliveryProject.ts';
 import type { DeliveryRuntimeFactory } from './DeliveryRuntimeFactory.ts';
+import type { ModelPort } from '../../../../host/kernel/contracts.ts';
+import { CollaborationService } from '../collaboration/CollaborationService.ts';
+import { CollaborationStore } from '../collaboration/CollaborationStore.ts';
 
 /** Application-wide admission and project registry; active projects stay bound. */
 export class DeliveryService {
@@ -16,10 +19,12 @@ export class DeliveryService {
   private readonly validationCapacity = new DeliveryCapacity(1);
   private readonly git: DeliveryGit;
   private closed = false;
+  private readonly collaborations = new Map<string, CollaborationService>();
+  private collaborationStore: CollaborationStore | undefined;
   public constructor(
     private readonly workspace: () => string,
     private readonly ports: () => SubagentPortsShape,
-    private readonly factory: () => DeliveryRuntimeFactory,
+    private readonly factory: (model?: ModelPort) => DeliveryRuntimeFactory,
     private readonly notify: (event: string, params: Record<string, unknown>) => void,
     private readonly directory = join(OmniHome.dir(), 'deliveries'),
   ) { this.git = new DeliveryGit(join(directory, 'indices')); }
@@ -47,7 +52,37 @@ export class DeliveryService {
 
   public async close(): Promise<void> {
     this.closed = true;
+    await Promise.all([...this.collaborations.values()].map((service) => service.close()));
     await Promise.allSettled([...this.pending.values()]);
     await Promise.all([...this.projects.values()].map((project) => project.close()));
+    this.collaborationStore?.close();
+  }
+  public async collaboration(expectedRepo?: unknown): Promise<CollaborationService> {
+    if (this.closed) throw new Error('Task center is closing');
+    const root = await this.git.root(this.workspace());
+    if (expectedRepo !== undefined && expectedRepo !== root) throw new Error('Current project changed; refresh the task center');
+    const key = process.platform === 'win32' ? root.toLowerCase() : root;
+    let service = this.collaborations.get(key);
+    if (!service) {
+      if (!this.collaborationStore) {
+        this.collaborationStore = new CollaborationStore(join(this.directory, 'collaboration.sqlite'), true);
+        this.collaborationStore.change((state) => { state.settings.team.enabled = false; state.settings.team.port = 0; });
+      }
+      service = new CollaborationService(root, this.directory, this.collaborationStore, this.factory, (repo, scope, factory) => this.scopedProject(repo, scope, factory), this.validationCapacity);
+      this.collaborations.set(key, service);
+    }
+    return service;
+  }
+  private async scopedProject(repo: string, scope: string, factory: () => DeliveryRuntimeFactory): Promise<DeliveryProject> {
+    if (this.closed) throw new Error('Task center is closing');
+    const root = await this.git.root(repo);
+    const key = 'collaboration:' + root + ':' + scope;
+    let project = this.projects.get(key);
+    if (!project) {
+      const hash = createHash('sha256').update(key).digest('hex').slice(0, 24);
+      project = new DeliveryProject(root, join(this.directory, 'c', hash), this.ports, factory, this.capacity, this.validationCapacity, (params) => this.notify('delivery.changed', params));
+      this.projects.set(key, project);
+    }
+    return project;
   }
 }
