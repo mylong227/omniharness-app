@@ -229,3 +229,5 @@ Apache-2.0。见 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。
 ### 任务交付中心
 
 工作台「任务交付」面板支持目标、可编辑依赖计划、1–3 个并行任务、独立 Git 工作树、验证和独立评审、候选集成及人工验收。每单最多 5 项任务；验证命令由用户明确配置。详见[使用与验收说明](docs/task-delivery-center.md)。
+
+后续功能的需求、实现步骤、CR与回归测试设计统一维护在[需求管理目录](docs/requirements/README.md)。
