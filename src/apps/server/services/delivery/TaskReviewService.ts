@@ -5,11 +5,13 @@ import type { ModelPort } from '../../../../host/kernel/contracts.ts';
 import type { DeliveryFinding } from '../../../../types/delivery/DeliveryFinding.ts';
 import { DeliveryGit } from './DeliveryGit.ts';
 import { DeliveryInput } from './DeliveryInput.ts';
+import { DeliveryUsageCollector } from './DeliveryUsageCollector.ts';
+import type { DeliveryUsage } from '../../../../types/delivery/DeliveryUsage.ts';
 
 /** Independent, tool-free review; malformed or incomplete output never passes. */
 export class TaskReviewService {
   public constructor(private readonly git: DeliveryGit) {}
-  public async review(workspace: string, base: string, acceptance: readonly string[], model: ModelPort, signal: AbortSignal): Promise<{ revision: string; findings: DeliveryFinding[] }> {
+  public async review(workspace: string, base: string, acceptance: readonly string[], model: ModelPort, signal: AbortSignal): Promise<{ revision: string; findings: DeliveryFinding[]; usage: DeliveryUsage }> {
     const revision = await this.git.revision(workspace, signal);
     const patch = await this.git.patch(workspace, base, signal);
     if (patch.length > 100000) throw new Error(AppText.t('本次改动超过单次完整评审范围，请拆小任务'));
@@ -33,6 +35,6 @@ export class TaskReviewService {
       return { id: randomUUID(), revision, severity, path, line: Number(line), message: DeliveryInput.text(row['message'], AppText.t('问题说明'), 4000), evidence: DeliveryInput.text(row['evidence'], AppText.t('问题证据'), 4000), status: 'open' };
     });
     if (await this.git.revision(workspace, signal) !== revision) throw new Error(AppText.t('评审过程中代码已变化，评审已过期'));
-    return { revision, findings };
+    return { revision, findings, usage: DeliveryUsageCollector.fromUsage(response.usage) };
   }
 }

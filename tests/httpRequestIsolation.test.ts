@@ -80,3 +80,16 @@ test('嵌入工作区贯穿 RPC 和预览，预览来源不能借 Cookie 升级 
     await harness.close();
   }
 });
+
+
+test('delivery model and integration requests can outlive the ordinary RPC budget without affecting ordinary reads', async () => {
+  const bridge = new HttpBridgeTransport(undefined, { normalMs: 5, longMs: 5000 });
+  bridge.onMessage((message) => {
+    if (jsonRpc.isRequest(message) && message.method.startsWith('delivery.')) setTimeout(() => bridge.send(jsonRpc.response(message.id, { complete: true })), 40);
+  });
+  for (const method of ['delivery.propose', 'delivery.criteria', 'delivery.integrate']) {
+    assert.deepEqual(await bridge.handlePost(JSON.stringify({ jsonrpc: '2.0', id: method, method, params: {} })), jsonRpc.response(method, { complete: true }));
+  }
+  const ordinary = await bridge.handlePost(JSON.stringify({ jsonrpc: '2.0', id: 'read', method: 'delivery.list', params: {} })) as { error?: { code: number; message: string } };
+  assert.equal(ordinary.error?.code, -32002); assert.match(ordinary.error!.message, /超时|timeout/i);
+});

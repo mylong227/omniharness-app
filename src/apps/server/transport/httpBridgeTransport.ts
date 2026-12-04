@@ -73,6 +73,9 @@ export class HttpBridgeTransport implements Transport {
     'threads.create',
     'threads.continue',
     'graph.run',
+    'delivery.propose',
+    'delivery.criteria',
+    'delivery.integrate',
   ]);
 
   /**

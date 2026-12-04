@@ -1,6 +1,7 @@
 import { jsonRpc } from '../../../host/kernel/runtime.ts';
 import { DeliveryService } from '../services/delivery/DeliveryService.ts';
 import { DeliveryModel } from '../services/delivery/DeliveryModel.ts';
+import { DeliveryToolEnvironment } from '../services/delivery/DeliveryToolEnvironment.ts';
 import type { DeliveryRuntimeFactory } from '../services/delivery/DeliveryRuntimeFactory.ts';
 import { AppText } from '../../i18n/AppText.ts';
 import { resolve } from 'node:path';
@@ -87,14 +88,14 @@ export class ServerServices {
     const approvals = this.runtime.resolveApprovals(config);
     const profile = (this.configStore.fileConfig().sandbox ?? 'policy') as SandboxProfile;
     const decisionEnginePort = this.resolveDecisionEnginePort(config);
-    return { model, events: (sessionId) => (this.runtime.agentForSession(sessionId) ?? this.runtime.agent()).eventsOf(sessionId), execute: async (workspace, sessionId, prompt, signal) => {
+    return { model, events: (sessionId) => (this.runtime.agentForSession(sessionId) ?? this.runtime.agent()).eventsOf(sessionId), execute: async (workspace, sessionId, prompt, signal, environment) => {
       signal.throwIfAborted();
-      const scoped = ConfigFactory.build({ ...ConfigRebase.forWorkspace(config, workspace), model: new DeliveryModel(model, signal), storage: config.storage, events: this.events.eventPort(), approvals, sandbox: new SandboxManager(workspace).build(profile), allowWorkspaceSkills: false, ...(decisionEnginePort === undefined ? {} : { decisionEnginePort }) });
-      const handle = this.runtime.isolated(scoped);
-      const abort = (): void => { handle.agent.cancelCurrentRun('user', sessionId); };
+      const scoped = ConfigFactory.build({ ...ConfigRebase.forWorkspace(config, workspace), model: new DeliveryModel(model, signal), storage: config.storage, events: this.events.eventPort(), userResponder: this.events.questionPort(), approvals, sandbox: new SandboxManager(workspace).build(profile), allowWorkspaceSkills: false, ...(decisionEnginePort === undefined ? {} : { decisionEnginePort }) });
+      const handle = this.runtime.isolated(environment === undefined ? scoped : { ...scoped, tools: new DeliveryToolEnvironment(scoped.tools, environment.variables) });
+      const abort = (): void => { handle.agent.cancelCurrentRun('user', sessionId); this.events.cancelSessionRequests(sessionId); };
       signal.addEventListener('abort', abort, { once: true });
       try { signal.throwIfAborted(); return await handle.agent.resume(sessionId, prompt); }
-      finally { signal.removeEventListener('abort', abort); await handle.dispose(); }
+      finally { signal.removeEventListener('abort', abort); this.events.cancelSessionRequests(sessionId); await handle.dispose(); }
     } };
   }
 

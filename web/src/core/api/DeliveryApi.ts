@@ -12,7 +12,10 @@ export class DeliveryApi {
   public get(repo: string, id: string): Promise<DeliveryOrder> { return this.rpc('delivery.get', { repo, id }); }
   public create(params: Record<string, unknown>): Promise<DeliveryOrder> { return this.rpc('delivery.create', params); }
   public propose(repo: string, id: string): Promise<DeliveryOrder> { return this.rpc('delivery.propose', { repo, id }); }
-  public plan(repo: string, id: string, tasks: unknown, planVersion: number): Promise<DeliveryOrder> { return this.rpc('delivery.plan', { repo, id, tasks, planVersion }); }
+  public plan(repo: string, id: string, tasks: unknown, planVersion: number, acceptance?: string[]): Promise<DeliveryOrder> { return this.rpc('delivery.plan', { repo, id, tasks, planVersion, acceptance }); }
+  public criteria(repo: string, id: string, acceptance?: string[]): Promise<string[]> { return this.rpc('delivery.criteria', { repo, id, acceptance }); }
+  public applyDraft(repo: string, id: string): Promise<DeliveryOrder> { return this.rpc('delivery.applyDraft', { repo, id }); }
+  public updateBase(repo: string, id: string): Promise<DeliveryOrder> { return this.rpc('delivery.updateBase', { repo, id }); }
   public start(repo: string, id: string, planVersion: number): Promise<DeliveryOrder> { return this.rpc('delivery.start', { repo, id, planVersion }); }
   public pause(repo: string, id: string): Promise<DeliveryOrder> { return this.rpc('delivery.pause', { repo, id }); }
   public stop(repo: string, id: string): Promise<DeliveryOrder> { return this.rpc('delivery.stop', { repo, id }); }

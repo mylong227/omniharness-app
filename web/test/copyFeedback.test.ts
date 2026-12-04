@@ -13,7 +13,7 @@
 // （重试掩盖真回归 = 假绿）。
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { openStubSession, stubHtmlCdp, type SkipCapableTestContext } from './browserHarness.ts';
+import { openConversationStubSession, stubHtmlCdp, type SkipCapableTestContext } from './browserHarness.ts';
 
 /** 一轮完整检查。 @returns 违规描述数组（空 = 通过）。 */
 async function oneRound(t: SkipCapableTestContext): Promise<string[]> {
@@ -25,15 +25,15 @@ async function oneRound(t: SkipCapableTestContext): Promise<string[]> {
     '<div id="root"></div>',
     '<div id="root"></div>\n<script>window.__RPC_OVERRIDES__ = ' + JSON.stringify(overrides) + ';</script>',
   );
-  const page = await openStubSession(t, { width: 1400, height: 900, html });
+  const page = await openConversationStubSession(t, { width: 1400, height: 900, html });
   if (page === null) return [];
   try {
     const { cdp } = page;
     await cdp.waitFor("!!document.querySelector('.composer-input textarea')", 2000);
-    await cdp.push({
+    await cdp.evaluate('window.__PUSH_TO_ACTIVE__(' + JSON.stringify({
       method: 'thread.event',
-      params: { event: { id: 'e1', sessionId: 's1', type: 'assistant', timestamp: 1, payload: { content: '复制我' } } },
-    });
+      params: { event: { id: 'e1', type: 'assistant', timestamp: 1, payload: { content: '复制我' } } },
+    }) + '); true;');
     if (!(await cdp.waitFor("!!document.querySelector('.copy-btn')", 3000))) {
       return ['消息卡复制按钮没有渲染'];
     }

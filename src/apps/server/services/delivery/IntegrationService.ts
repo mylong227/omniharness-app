@@ -1,7 +1,10 @@
+import { join } from 'node:path';
+import { DeliveryEnvironmentManager } from './DeliveryEnvironmentManager.ts';
+import type { DeliveryCapacity } from './DeliveryCapacity.ts';
+import type { DeliveryExecutionEnvironment } from '../../../../types/delivery/DeliveryExecutionEnvironment.ts';
 import { AppText } from '../../../i18n/AppText.ts';
 import { DeliveryOrderState } from './DeliveryOrderState.ts';
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { DeliveryOrder } from '../../../../types/delivery/DeliveryOrder.ts';
 import { DeliveryRepository } from './DeliveryRepository.ts';
@@ -9,11 +12,13 @@ import { DeliveryGit } from './DeliveryGit.ts';
 import { TaskWorkspaceManager } from './TaskWorkspaceManager.ts';
 import { VerificationService } from './VerificationService.ts';
 import { TaskReviewService } from './TaskReviewService.ts';
+import { DeliveryTargetGuard } from './DeliveryTargetGuard.ts';
 import type { DeliveryRuntimeFactory } from './DeliveryRuntimeFactory.ts';
 
 /** Serializes candidate integration; acceptance always checks the actual source. */
 export class IntegrationService {
   private readonly active = new Map<string, AbortController>();
+  private readonly environments: DeliveryEnvironmentManager;
   public constructor(
     private readonly repository: DeliveryRepository,
     private readonly git: DeliveryGit,
@@ -22,7 +27,8 @@ export class IntegrationService {
     private readonly review: TaskReviewService,
     private readonly factory: () => DeliveryRuntimeFactory,
     private readonly changed: (order: DeliveryOrder) => void,
-  ) {}
+    private readonly preparationCapacity: DeliveryCapacity,
+  ) { this.environments = new DeliveryEnvironmentManager(repository.directory); }
 
   public isActive(id: string): boolean { return this.active.has(id); }
   public abortAll(): void { for (const controller of this.active.values()) controller.abort('shutdown'); }
@@ -32,23 +38,31 @@ export class IntegrationService {
 
   public async integrate(id: string): Promise<DeliveryOrder> {
     if (this.isActive(id)) throw new Error(AppText.t('集成已在进行'));
+    const order = this.repository.get(id);
+    DeliveryOrderState.assertMutable(order);
+    if (order.tasks.some((task) => !['ready', 'integrated'].includes(task.status))) throw new Error(AppText.t('请先完成全部任务的验证与评审'));
     const factory = this.factory();
     const controller = new AbortController();
     this.active.set(id, controller);
+    let environment: DeliveryExecutionEnvironment | undefined;
     try {
-      const order = this.repository.get(id);
-      if (order.status === 'accepted' || order.status === 'archived' || order.tasks.some((task) => !['ready', 'integrated'].includes(task.status))) throw new Error(AppText.t('请先完成全部任务的验证与评审'));
+      await new DeliveryTargetGuard(this.git).assertCurrent(order, controller.signal);
       for (const task of order.tasks) {
         if (task.workspace !== undefined) await this.workspaces.validate(order, task.id, task.workspace, task.branch ?? '');
         const attempt = task.attempts.at(-1);
         if (task.workspace === undefined || attempt?.artifact === undefined || !DeliveryOrderState.inputsMatch(order, task) || await this.git.revision(task.workspace, controller.signal) !== attempt.revision) throw new Error(AppText.t('任务代码已变化：') + task.title);
       }
       const candidate = await this.workspaces.ensure(order, 'candidate', controller.signal);
+      const observedHead = await this.git.run(candidate.workspace, ['rev-parse', 'HEAD'], controller.signal);
       this.update(id, (record) => {
         record.status = 'running';
-        record.candidate = { ...candidate, commit: '', evidence: [], findings: [] };
+        if (record.candidate?.status === 'interrupted') record.candidate.observedHead = observedHead;
+        DeliveryOrderState.archiveCandidate(record);
+        record.candidate = { ...candidate, id: randomUUID(), base: order.base, planVersion: order.planVersion, acceptance: [...order.acceptance], observedHead, reviewModel: factory.model.name, startedAt: new Date().toISOString(), status: 'running', commit: '', evidence: [], findings: [] };
+        delete record.error;
       });
       await this.git.serialized(async () => {
+        await new DeliveryTargetGuard(this.git).assertCurrent(order, controller.signal);
         const conflicts = await this.git.run(candidate.workspace, ['diff', '--name-only', '--diff-filter=U'], controller.signal);
         if (conflicts !== '') throw new Error(AppText.t('候选工作区仍有冲突，请解决并提交后重新集成：') + candidate.workspace);
         for (const task of order.tasks) {
@@ -56,21 +70,28 @@ export class IntegrationService {
         }
       });
       const attemptId = 'integration_' + randomUUID();
+      const preparedEnvironment = await this.environments.create(attemptId, order.dependencyPolicy ?? 'manual', controller.signal);
+      environment = preparedEnvironment;
+      this.update(id, (record) => { record.candidate!.environment = preparedEnvironment; });
+      await this.preparationCapacity.use(controller.signal, () => this.environments.prepare(candidate.workspace, preparedEnvironment, controller.signal));
+      this.update(id, (record) => { record.candidate!.environment = preparedEnvironment; });
       const revision = await this.verification.run(candidate.workspace, order.checks, attemptId, join(this.repository.directory, 'tmp'), controller.signal,
-        (evidence) => this.update(id, (record) => { record.candidate!.evidence.push(evidence); }));
+        (evidence) => this.update(id, (record) => { record.candidate!.evidence.push(evidence); }), [], preparedEnvironment.variables);
       const reviewed = await this.review.review(candidate.workspace, order.base, order.acceptance, factory.model, controller.signal);
-      this.update(id, (record) => { record.candidate!.findings = reviewed.findings; record.candidate!.reviewedRevision = reviewed.revision; });
+      this.update(id, (record) => { record.candidate!.findings = reviewed.findings; record.candidate!.reviewedRevision = reviewed.revision; record.candidate!.reviewUsage = reviewed.usage; });
       if (reviewed.findings.length > 0) throw new Error(AppText.t('集成评审发现问题：') + reviewed.findings.map((finding) => finding.path + ':' + finding.line + ' ' + finding.message).join('\n'));
       const commit = await this.git.seal(candidate.workspace, revision, 'delivery: integrate ' + order.title, candidate.branch, controller.signal);
+      await new DeliveryTargetGuard(this.git).assertCurrent(order, controller.signal);
       return this.update(id, (record) => {
         record.candidate!.commit = commit; record.candidate!.reviewedRevision = reviewed.revision;
         for (const task of record.tasks) task.status = 'integrated';
         record.status = 'awaiting_acceptance';
+        record.candidate!.status = 'awaiting_acceptance'; record.candidate!.endedAt = new Date().toISOString(); delete record.error;
       });
     } catch (error) {
-      this.update(id, (order) => { order.status = 'needs_attention'; order.error = error instanceof Error ? error.message : String(error); });
+      this.update(id, (order) => { order.status = 'needs_attention'; order.error = error instanceof Error ? error.message : String(error); if (order.candidate !== undefined) { if (environment !== undefined) order.candidate.environment = environment; order.candidate.status = controller.signal.aborted ? 'interrupted' : 'failed'; order.candidate.error = order.error; order.candidate.endedAt = new Date().toISOString(); } });
       throw error;
-    } finally { this.active.delete(id); }
+    } finally { if (environment !== undefined) this.environments.release(environment); this.active.delete(id); }
   }
 
   public async accept(id: string, expectedCommit: string): Promise<DeliveryOrder> {
@@ -78,21 +99,24 @@ export class IntegrationService {
     const order = this.repository.get(id);
     const candidate = order.candidate;
     if (order.status === 'accepted' && order.acceptedCommit === expectedCommit) return order;
+    await new DeliveryTargetGuard(this.git).assertCurrent(order);
     if (order.status !== 'awaiting_acceptance' || candidate === undefined || candidate.commit !== expectedCommit) throw new Error(AppText.t('候选版本已变化，请刷新后验收'));
     const revision = await this.git.revision(candidate.workspace);
     if (await this.git.run(candidate.workspace, ['rev-parse', 'HEAD']) !== candidate.commit) throw new Error(AppText.t('候选提交已变化'));
     if (candidate.reviewedRevision !== revision || candidate.evidence.length !== order.checks.length || candidate.evidence.some((item) => item.status !== 'passed' || item.revision !== revision)) throw new Error(AppText.t('集成证据已过期'));
-    return this.update(id, (record) => { record.status = 'accepted'; record.acceptedCommit = expectedCommit; });
+    return this.update(id, (record) => { record.status = 'accepted'; record.acceptedCommit = expectedCommit; record.candidate!.status = 'accepted'; delete record.error; });
   }
 
   public async finalizeReviewed(id: string): Promise<void> {
     const order = this.repository.get(id);
+    DeliveryOrderState.assertMutable(order);
+    await new DeliveryTargetGuard(this.git).assertCurrent(order);
     const candidate = order.candidate;
     if (candidate === undefined || candidate.reviewedRevision === undefined || candidate.findings.some((finding) => finding.status === 'open')) return;
     const revision = await this.git.revision(candidate.workspace);
     if (candidate.reviewedRevision !== revision || candidate.evidence.length !== order.checks.length || candidate.evidence.some((item) => item.status !== 'passed' || item.revision !== revision)) throw new Error(AppText.t('候选验证已过期'));
     const commit = await this.git.seal(candidate.workspace, revision, 'delivery: reviewed ' + order.title, candidate.branch);
-    this.update(id, (record) => { record.candidate!.commit = commit; for (const task of record.tasks) task.status = 'integrated'; record.status = 'awaiting_acceptance'; delete record.error; });
+    this.update(id, (record) => { record.candidate!.commit = commit; record.candidate!.status = 'awaiting_acceptance'; record.candidate!.endedAt = new Date().toISOString(); delete record.candidate!.error; for (const task of record.tasks) task.status = 'integrated'; record.status = 'awaiting_acceptance'; delete record.error; });
   }
 
   private update(id: string, change: (order: DeliveryOrder) => void): DeliveryOrder {

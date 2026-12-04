@@ -1,4 +1,4 @@
-// 判据（web/test/** + tests/**）的 Vitest 配置：**双项目**（2026-11-20 工程效率批拆分）。
+// 判据（web/test/** + tests/**）的 Vitest 配置：按资源分组（三项目）。
 //
 // 两条纪律沿用自上游（都踩过坑）：
 //   · 环境按**文件**声明：组件判据在文件头写 `// @vitest-environment jsdom`，
@@ -55,14 +55,17 @@ function collectChromeTests(): string[] {
 }
 
 const CHROME_TESTS = collectChromeTests();
+// Real Git/worktree cases own subprocesses and ports. Keep them separate from DOM workers.
+const DELIVERY_TESTS = ['tests/deliveryCenter.test.ts', 'tests/deliveryRequirements.test.ts'];
 
 export default defineConfig({
   test: {
-    // 双项目：chrome 串行（纪律不变）+ fast 并行（node/jsdom 判据无共享资源）。
+    // Run resource groups in order: DOM/unit workers, delivery subprocess cases, then Chrome.
     projects: [
       {
         test: {
           name: 'chrome',
+          sequence: { groupOrder: 2 },
           include: CHROME_TESTS,
           environment: 'node',
           fileParallelism: false,
@@ -70,10 +73,21 @@ export default defineConfig({
       },
       {
         test: {
+          name: 'delivery',
+          include: DELIVERY_TESTS,
+          environment: 'node',
+          fileParallelism: false,
+          sequence: { groupOrder: 1 },
+        },
+      },
+      {
+        test: {
           name: 'fast',
+          sequence: { groupOrder: 0 },
           include: ['web/test/**/*.test.{ts,tsx}', 'tests/**/*.test.ts'],
           exclude: [
             ...CHROME_TESTS,
+            ...DELIVERY_TESTS,
             '**/node_modules/**',
             '**/dist/**',
             '**/.{idea,git,cache,output,temp}/**',

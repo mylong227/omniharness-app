@@ -20,18 +20,24 @@ export class DeliveryStoredState {
       for (const key of ['requestId', 'title', 'goal', 'createdAt', 'updatedAt']) DeliveryInput.text(order[key], key);
       DeliveryInput.strings(order['acceptance'], AppText.t('验收项')); DeliveryInput.checks(order['checks']); DeliveryInput.concurrency(order['concurrency']);
       this.assert(['draft', 'running', 'paused', 'needs_attention', 'awaiting_acceptance', 'accepted', 'archived'].includes(String(order['status'])));
+      this.assert(order['workspacesDiscarded'] === undefined || typeof order['workspacesDiscarded'] === 'boolean');
       this.tasks(order['tasks']);
+      if (order['target'] !== undefined) { const target = DeliveryInput.record(order['target']); this.assert(typeof target['ref'] === 'string' && target['ref'].startsWith('refs/heads/') && this.hash(target['commit'])); }
+      this.assert(order['dependencyPolicy'] === undefined || ['manual', 'lockfile'].includes(String(order['dependencyPolicy'])));
+      if (order['pendingPlan'] !== undefined) {
+        const draft = DeliveryInput.record(order['pendingPlan']);
+        this.assert(draft['sourceVersion'] === order['planVersion'] && draft['version'] === Number(order['planVersion']) + 1); this.tasks(draft['tasks']);
+        DeliveryInput.strings(draft['acceptance'], AppText.t('验收项')); DeliveryInput.strings(draft['affectedTaskIds'], AppText.t('受影响任务')); DeliveryInput.text(draft['createdAt'], AppText.t('草稿时间'));
+      }
       this.assert(Array.isArray(order['plans']));
       const versions = new Set<number>();
       for (const raw of order['plans'] as unknown[]) {
         const plan = DeliveryInput.record(raw); const version = plan['version'];
+        if (plan['acceptance'] !== undefined) DeliveryInput.strings(plan['acceptance'], AppText.t('验收项'));
         this.assert(this.integer(version, 1) && Number(version) < Number(order['planVersion']) && !versions.has(Number(version))); versions.add(Number(version)); this.tasks(plan['tasks']);
       }
-      if (order['candidate'] !== undefined) {
-        const candidate = DeliveryInput.record(order['candidate']);
-        DeliveryInput.text(candidate['workspace'], AppText.t('候选工作树'), 4096); DeliveryInput.text(candidate['branch'], AppText.t('候选分支'), 200);
-        this.assert(candidate['commit'] === '' || this.hash(candidate['commit'])); this.evidence(candidate['evidence']); this.findings(candidate['findings']);
-      }
+      if (order['candidate'] !== undefined) this.candidate(order['candidate']);
+      if (order['candidateHistory'] !== undefined) { this.assert(Array.isArray(order['candidateHistory'])); for (const candidate of order['candidateHistory'] as unknown[]) this.candidate(candidate); }
     }
     return value as { schema: 1; sequence: number; orders: DeliveryOrder[] };
   }
@@ -49,6 +55,9 @@ export class DeliveryStoredState {
         const inputs = DeliveryInput.record(attempt['inputs']); this.assert(Object.values(inputs).every((input) => this.hash(input)));
         for (const key of ['revision', 'artifact', 'reviewRevision']) this.assert(attempt[key] === undefined || this.hash(attempt[key]));
         this.evidence(attempt['evidence']); this.findings(attempt['findings']);
+        for (const key of ['usage', 'reviewUsage']) if (attempt[key] !== undefined) this.usage(attempt[key]);
+        if (attempt['reviewModel'] !== undefined) DeliveryInput.text(attempt['reviewModel'], AppText.t('评审模型'), 300);
+        if (attempt['environment'] !== undefined) this.executionEnvironment(attempt['environment']);
       }
     }
   }
@@ -58,7 +67,9 @@ export class DeliveryStoredState {
       const item = DeliveryInput.record(raw);
       this.assert(typeof item['id'] === 'string' && /^[a-f0-9-]{36}$/.test(item['id']) && this.hash(item['revision']));
       for (const key of ['name', 'attemptId', 'command', 'cwd', 'node', 'executable', 'startedAt', 'endedAt']) DeliveryInput.text(item[key], key, 16000);
-      this.assert(typeof item['output'] === 'string' && typeof item['outputTruncated'] === 'boolean' && (item['exitCode'] === null || Number.isInteger(item['exitCode'])) && ['passed', 'failed', 'canceled', 'stale'].includes(String(item['status'])));
+      this.assert(typeof item['output'] === 'string' && typeof item['outputTruncated'] === 'boolean' && (item['exitCode'] === null || Number.isInteger(item['exitCode'])) && ['passed', 'failed', 'canceled', 'stale', 'timed_out', 'skipped', 'not_run'].includes(String(item['status'])));
+      if (item['reason'] !== undefined) DeliveryInput.text(item['reason'], AppText.t('执行说明'), 4000);
+      if (item['environment'] !== undefined) { const environment = DeliveryInput.record(item['environment']); const runtime = DeliveryInput.record(environment['runtime']); DeliveryInput.text(runtime['executable'], AppText.t('运行时路径'), 4096); DeliveryInput.text(runtime['version'], AppText.t('运行时版本'), 300); this.assert(['host', 'command'].includes(String(runtime['source']))); const manager = DeliveryInput.record(environment['packageManager']); DeliveryInput.text(manager['name'], AppText.t('包管理器'), 100); this.assert(['resolved', 'unresolved', 'not_used'].includes(String(manager['status']))); }
     }
   }
   private static findings(value: unknown): void {
@@ -68,6 +79,35 @@ export class DeliveryStoredState {
       for (const key of ['id', 'path', 'message', 'evidence']) DeliveryInput.text(item[key], key, 4000);
       this.assert(this.hash(item['revision']) && this.integer(item['line'], 1) && ['P0', 'P1', 'P2', 'P3'].includes(String(item['severity'])) && ['open', 'dismissed', 'accepted'].includes(String(item['status'])));
     }
+  }
+  private static candidate(value: unknown): void {
+    const candidate = DeliveryInput.record(value);
+    DeliveryInput.text(candidate['workspace'], AppText.t('候选工作树'), 4096); DeliveryInput.text(candidate['branch'], AppText.t('候选分支'), 200);
+    this.assert(candidate['commit'] === '' || this.hash(candidate['commit'])); this.evidence(candidate['evidence']); this.findings(candidate['findings']);
+    this.assert(candidate['status'] === undefined || ['running', 'failed', 'interrupted', 'awaiting_acceptance', 'accepted'].includes(String(candidate['status'])));
+    if (candidate['environment'] !== undefined) this.executionEnvironment(candidate['environment']);
+    if (candidate['acceptance'] !== undefined) DeliveryInput.strings(candidate['acceptance'], AppText.t('验收项'));
+    if (candidate['planVersion'] !== undefined) this.assert(this.integer(candidate['planVersion'], 1));
+    if (candidate['base'] !== undefined) this.assert(this.hash(candidate['base']));
+    if (candidate['observedHead'] !== undefined) this.assert(this.hash(candidate['observedHead']));
+    if (candidate['reviewUsage'] !== undefined) this.usage(candidate['reviewUsage']);
+    if (candidate['reviewModel'] !== undefined) DeliveryInput.text(candidate['reviewModel'], AppText.t('评审模型'), 300);
+  }
+  private static executionEnvironment(value: unknown): void {
+    const environment = DeliveryInput.record(value);
+    this.assert(isAbsolute(DeliveryInput.text(environment['temporaryDirectory'], AppText.t('临时目录'), 4096)) && this.integer(environment['port'], 1) && Number(environment['port']) <= 65535 && ['manual', 'lockfile'].includes(String(environment['dependencyPolicy'])));
+    const variables = DeliveryInput.record(environment['variables']); this.assert(Object.values(variables).every((item) => typeof item === 'string'));
+    if (environment['preparation'] !== undefined) {
+      const preparation = DeliveryInput.record(environment['preparation']); DeliveryInput.text(preparation['command'], AppText.t('验证命令'), 4000);
+      this.assert(preparation['exitCode'] === null || Number.isSafeInteger(preparation['exitCode']));
+      this.assert(typeof preparation['output'] === 'string' && preparation['output'].length <= 16000);
+      this.assert(preparation['reason'] === undefined || ['completed', 'canceled', 'timed_out', 'output_limit', 'spawn_failed'].includes(String(preparation['reason'])));
+    }
+  }
+
+  private static usage(value: unknown): void {
+    const usage = DeliveryInput.record(value); this.assert(['reported', 'estimated', 'not_reported'].includes(String(usage['status'])));
+    for (const key of ['inputTokens', 'outputTokens', 'estimatedInputTokens', 'estimatedOutputTokens']) this.assert(usage[key] === undefined || (typeof usage[key] === 'number' && Number.isFinite(usage[key]) && Number(usage[key]) >= 0));
   }
   private static hash(value: unknown): boolean { return typeof value === 'string' && /^[a-f0-9]{40,64}$/.test(value); }
   private static integer(value: unknown, min: number): boolean { return Number.isSafeInteger(value) && Number(value) >= min; }

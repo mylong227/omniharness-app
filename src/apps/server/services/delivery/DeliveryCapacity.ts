@@ -5,6 +5,7 @@ export class DeliveryCapacity {
   private readonly waiting = new Set<() => void>();
 
   public constructor(private readonly limit: number) {}
+  public snapshot(): { active: number; limit: number } { return { active: this.active, limit: this.limit }; }
 
   public async use<T>(signal: AbortSignal, action: () => Promise<T>): Promise<T> {
     while (this.active >= this.limit) {

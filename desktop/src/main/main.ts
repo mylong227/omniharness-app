@@ -175,7 +175,7 @@ function run(): void {
         `[omni-smoke] TIMEOUT: ${Math.round(smokeTimeoutMs / 1000)}s 内未得出结论` +
           `（sidecar=${sidecar} url=${url}）\n`,
       );
-      app.exit(2);
+      void shutdownAndExit(context, 2);
     }, smokeTimeoutMs);
   }
   if (app.isPackaged) {
@@ -819,13 +819,15 @@ async function runSmoke(hiddenLaunch: boolean): Promise<void> {
     if (!check.ok) process.stdout.write(`[omni-smoke]   ✗ ${check.name}: ${check.detail}\n`);
   }
   ctx?.logger.write('main', line);
-  setTimeout(() => app.exit(report.pass ? 0 : 1), 300);
+  setTimeout(() => { void shutdownAndExit(ctx, report.pass ? 0 : 1); }, 300);
 }
 
-/** 停止 Harness 并退出。 */
-async function shutdownAndExit(ctx: AppContext): Promise<void> {
-  ctx.logger.write('main', 'shutting down');
-  await harnessOperations.run(async () => { await ctx.supervisor?.stop(); }).catch(() => undefined);
-  ctx.logger.close();
-  app.exit(0);
+/** 停止 Harness 并退出；冒烟成功、失败及超时保留各自退出码。 */
+async function shutdownAndExit(ctx: AppContext | null, exitCode = 0): Promise<void> {
+  if (ctx !== null) {
+    ctx.logger.write('main', 'shutting down');
+    await harnessOperations.run(async () => { await ctx.supervisor?.stop(); }).catch(() => undefined);
+    ctx.logger.close();
+  }
+  app.exit(exitCode);
 }

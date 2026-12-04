@@ -6,6 +6,9 @@ import type { DeliveryAttempt } from '../../../../types/delivery/DeliveryAttempt
 /** Shared delivery invariants. No UI state or I/O is owned here. */
 export class DeliveryOrderState {
   private constructor() {}
+  public static assertMutable(order: DeliveryOrder): void {
+    if (order.status === 'accepted' || order.status === 'archived') throw new Error(AppText.t('已验收或归档的交付单不可修改'));
+  }
   public static task(order: DeliveryOrder, id: string): DeliveryTask {
     const task = order.tasks.find((row) => row.id === id);
     if (task === undefined) throw new Error(AppText.t('任务不存在'));
@@ -36,12 +39,18 @@ export class DeliveryOrderState {
       const attempt = task.attempts.at(-1);
       if (attempt !== undefined) attempt.evidence = attempt.evidence.map((item) => ({ ...item, status: 'stale' }));
     }
-    if (affected.size > 0) { delete order.candidate; if (order.status !== 'running' && order.status !== 'paused') order.status = 'needs_attention'; }
+    if (affected.size > 0) { this.archiveCandidate(order); if (order.status !== 'running' && order.status !== 'paused') order.status = 'needs_attention'; }
+  }
+  public static archiveCandidate(order: DeliveryOrder): void {
+    if (order.candidate === undefined) return;
+    order.candidateHistory ??= [];
+    order.candidateHistory.push(structuredClone(order.candidate));
+    delete order.candidate;
   }
   public static verified(attempt: DeliveryAttempt, revision: string, requiredChecks: number): boolean {
     return attempt.reviewRevision === revision &&
       attempt.findings.every((finding) => finding.status !== 'open') &&
-      attempt.evidence.length === requiredChecks &&
-      attempt.evidence.every((item) => item.status === 'passed' && item.revision === revision);
+      attempt.evidence.filter((item) => item.status !== 'skipped').length === requiredChecks &&
+      attempt.evidence.every((item) => item.status === 'skipped' || (item.status === 'passed' && item.revision === revision));
   }
 }

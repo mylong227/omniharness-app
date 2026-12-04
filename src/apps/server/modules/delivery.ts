@@ -12,6 +12,9 @@ export function deliveryModule(): ServerModule {
       ctx.rpc('delivery.get', async (params) => (await project(params)).get(id(params)));
       ctx.rpc('delivery.create', async (params) => (await project(params)).create(params));
       ctx.rpc('delivery.propose', async (params) => (await project(params)).propose(id(params)));
+      ctx.rpc('delivery.criteria', async (params) => (await project(params)).proposeAcceptance(id(params), params['acceptance']));
+      ctx.rpc('delivery.applyDraft', async (params) => (await project(params)).applyDraft(id(params)));
+      ctx.rpc('delivery.updateBase', async (params) => (await project(params)).updateBase(id(params)));
       ctx.rpc('delivery.plan', async (params) => (await project(params)).savePlan(id(params), params));
       ctx.rpc('delivery.start', async (params) => (await project(params)).start(id(params), params['planVersion']));
       ctx.rpc('delivery.pause', async (params) => (await project(params)).pause(id(params)));

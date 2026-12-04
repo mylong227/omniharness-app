@@ -7,7 +7,7 @@ import type { DeliveryCenterState } from './DeliveryCenterState.ts';
 
 /** One frontend state owner. Detached scopes and stale requests cannot commit. */
 export class TaskCenterController {
-  private state: DeliveryCenterState = { snapshot: null, order: null, loading: true, operation: null, error: null, planDraft: '[]', planDirty: false, planBaseVersion: 0, goal: '', commands: '', acceptance: '', concurrency: 2, inspection: null, report: null };
+  private state: DeliveryCenterState = { snapshot: null, order: null, loading: true, operation: null, error: null, planDraft: '[]', planDirty: false, planBaseVersion: 0, goal: '', commands: '', acceptance: '', concurrency: 2, dependencyPolicy: 'manual', criteriaDraft: '', inspection: null, report: null };
   private readonly listeners = new Set<() => void>();
   private mounted = false;
   private generation = 0;
@@ -28,7 +28,8 @@ export class TaskCenterController {
     const timer = setInterval(() => { void this.refresh(); }, 5000);
     return () => { this.mounted = false; this.generation++; this.selection++; clearInterval(timer); unsubscribe(); };
   }
-  public draft(change: Partial<Pick<DeliveryCenterState, 'goal' | 'commands' | 'acceptance' | 'concurrency'>>): void { this.requestId = DeliveryId.create(); this.patch(change); }
+  public draft(change: Partial<Pick<DeliveryCenterState, 'goal' | 'commands' | 'acceptance' | 'concurrency' | 'dependencyPolicy'>>): void { this.requestId = DeliveryId.create(); this.patch(change); }
+  public criteriaDraft(value: string): void { this.patch({ criteriaDraft: value, planDirty: true }); }
   public planDraft(value: string): void { this.patch({ planDraft: value, planDirty: true }); }
 
   public refresh(): Promise<void> {
@@ -80,14 +81,21 @@ export class TaskCenterController {
       const repo = this.repo();
       const commands = this.state.commands.split('\n').map((line) => line.trim()).filter(Boolean);
       if (this.state.goal.trim() === '' || commands.length === 0) throw new Error(t('请填写目标和至少一项验证命令'));
-      const order = await this.api.create({ repo, requestId: this.requestId, goal: this.state.goal, acceptance: this.state.acceptance.split('\n').filter(Boolean), checks: commands.map((command, index) => ({ name: '检查 ' + (index + 1), command, timeoutMs: 120000 })), concurrency: this.state.concurrency });
+      const order = await this.api.create({ repo, requestId: this.requestId, goal: this.state.goal, acceptance: this.state.acceptance.split('\n').filter(Boolean), checks: commands.map((command, index) => ({ name: '检查 ' + (index + 1), command, timeoutMs: 120000 })), concurrency: this.state.concurrency, dependencyPolicy: this.state.dependencyPolicy });
       this.requestId = DeliveryId.create();
       commit(order, true);
     });
   }
 
-  public async propose(): Promise<void> { await this.act('生成计划', async (commit) => { commit(await this.api.propose(this.repo(), this.id()), true); }); }
-  public async savePlan(): Promise<void> { await this.act('保存计划', async (commit) => { const tasks: unknown = JSON.parse(this.state.planDraft); commit(await this.api.plan(this.repo(), this.id(), tasks, this.state.planBaseVersion), true); }); }
+  public async propose(): Promise<void> { await this.act('生成计划', async (commit) => {
+    const repo = this.repo(); const id = this.id();
+    if (this.state.planDirty) commit(await this.api.plan(repo, id, JSON.parse(this.state.planDraft) as unknown, this.state.planBaseVersion, this.state.criteriaDraft.split('\n').filter(Boolean)), true);
+    commit(await this.api.propose(repo, id), true);
+  }); }
+  public async savePlan(): Promise<void> { await this.act('保存计划', async (commit) => { const tasks: unknown = JSON.parse(this.state.planDraft); commit(await this.api.plan(this.repo(), this.id(), tasks, this.state.planBaseVersion, this.state.criteriaDraft.split('\n').filter(Boolean)), true); }); }
+  public async proposeAcceptance(): Promise<void> { await this.act('生成验收建议', async (commit) => { const acceptance = await this.api.criteria(this.repo(), this.id(), this.state.criteriaDraft.split('\n').filter(Boolean)); commit({ criteriaDraft: acceptance.join('\n'), planDirty: true }); }); }
+  public async applyDraft(): Promise<void> { await this.act('应用下一版计划', async (commit) => { commit(await this.api.applyDraft(this.repo(), this.id()), true); }); }
+  public async updateBase(): Promise<void> { await this.act('更新目标基准', async (commit) => { if (this.state.planDirty) throw new Error(t('请先保存当前草稿')); commit(await this.api.updateBase(this.repo(), this.id()), true); }); }
   public async start(): Promise<void> { await this.act('启动', async (commit) => { const order = this.state.order; if (order === null || this.state.planDirty) throw new Error(t('请先保存并确认计划')); commit(await this.api.start(this.repo(), order.id, order.planVersion)); }); }
   public async pause(): Promise<void> { await this.act('暂停调度', async (commit) => { commit(await this.api.pause(this.repo(), this.id())); }); }
   public async stop(): Promise<void> {
@@ -122,8 +130,8 @@ export class TaskCenterController {
     if (!this.mounted || order.repo !== this.state.snapshot?.repo) return;
     if (this.state.order?.id === order.id && this.state.order.version > order.version) return;
     const replace = forcePlan || this.state.order?.id !== order.id || !this.state.planDirty;
-    const specs = order.tasks.map(({ id, title, prompt, acceptance, dependsOn, checkNames }) => ({ id, title, prompt, acceptance, dependsOn, checkNames }));
-    this.patch({ order, ...(replace ? { planDraft: JSON.stringify(specs, null, 2), planDirty: false, planBaseVersion: order.planVersion } : {}) });
+    const specs = (order.pendingPlan?.tasks ?? order.tasks).map(({ id, title, prompt, acceptance, dependsOn, checkNames, outputs }) => ({ id, title, prompt, acceptance, dependsOn, checkNames, outputs: outputs ?? [] }));
+    this.patch({ order, ...(replace ? { planDraft: JSON.stringify(specs, null, 2), criteriaDraft: (order.pendingPlan?.acceptance ?? order.acceptance).join('\n'), planDirty: false, planBaseVersion: order.planVersion } : {}) });
   }
   private repo(): string { const repo = this.state.snapshot?.repo; if (repo === undefined) throw new Error(t('项目尚未准备')); return repo; }
   private id(): string { const id = this.state.order?.id; if (id === undefined) throw new Error(t('请选择交付单')); return id; }

@@ -39,3 +39,12 @@ test('remote HTTP context without randomUUID can create and edit a task draft', 
   try { await controller.refresh(); controller.addTask(); assert.match(controller.plannedTasks()[0]!.id, /^task_[a-f0-9]+$/); controller.draft({ goal: 'goal' }); }
   finally { unmount(); if (descriptor !== undefined) Object.defineProperty(globalThis.crypto, 'randomUUID', descriptor); else Reflect.deleteProperty(globalThis.crypto, 'randomUUID'); }
 });
+
+test('AI plan generation confirms the edited delivery criteria before requesting tasks', async () => {
+  let latest = order('a'); const calls: string[] = [];
+  const controller = new TaskCenterController(apiOf({ get: async () => latest,
+    plan: async (_repo: string, id: string, tasks: DeliveryOrder['tasks'], _version: number, acceptance: string[]) => { calls.push('save'); latest = { ...latest, id, acceptance, tasks, version: latest.version + 1 }; return latest; },
+    propose: async () => { calls.push('propose'); assert.deepEqual(latest.acceptance, ['edited criterion']); return { ...latest, version: latest.version + 1 }; },
+  })); const unmount = controller.mount();
+  try { await controller.refresh(); await controller.select('a'); controller.criteriaDraft('edited criterion'); await controller.propose(); assert.deepEqual(calls, ['save', 'propose']); assert.equal(controller.snapshot().criteriaDraft, 'edited criterion'); assert.equal(controller.snapshot().planDirty, false); } finally { unmount(); }
+});

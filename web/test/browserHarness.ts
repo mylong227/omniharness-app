@@ -900,3 +900,32 @@ export async function openStubSession(
     },
   };
 }
+
+
+/** Establishes an idle, owned fixture conversation, also after page reloads. */
+export async function prepareConversationStub(cdp: CdpSession): Promise<void> {
+  const started = await cdp.evaluate(`(function(){
+    var input=document.querySelector('.composer-input textarea');var send=document.querySelector('button.send');
+    if(!input||!send)return false;input.value='Fixture conversation';send.click();return true;
+  })()`);
+  if (started !== true || !await cdp.waitFor("window.__RPC_CALLS__.some(function(c){return c.method==='turns.run'&&c.params&&c.params.threadId;})", 10000)) throw new Error('The fixture conversation did not start');
+  await cdp.evaluate(`(function(){
+    var calls=window.__RPC_CALLS__.filter(function(c){return c.method==='turns.run';});var id=calls[calls.length-1].params.threadId;
+    window.__PUSH_TO_ACTIVE__=function(envelope){
+      if(envelope.method==='thread.event'){
+        var params=Object.assign({},envelope.params);params.threadId=id;params.sessionId=id;params.event=Object.assign({},params.event,{sessionId:id});
+        envelope=Object.assign({},envelope,{params:params});
+      }
+      window.__PUSH__(envelope);
+    };window.__RESOLVE_TURN__({threadId:id,finalText:'',steps:0});return true;
+  })()`);
+  if (!await cdp.waitFor("!document.querySelector('button.stop')", 10000)) throw new Error('The fixture conversation did not settle');
+}
+
+/** Opens an explicitly scoped visual conversation without changing the default stub. */
+export async function openConversationStubSession(...args: Parameters<typeof openStubSession>): ReturnType<typeof openStubSession> {
+  const session = await openStubSession(...args);
+  if (session === null) return null;
+  try { await prepareConversationStub(session.cdp); return session; }
+  catch (error) { await session.close(); throw error; }
+}

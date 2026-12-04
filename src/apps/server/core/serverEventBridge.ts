@@ -268,6 +268,18 @@ export class ServerEventBridge {
     };
   }
 
+  /** Ends only requests owned by a canceled delivery session. */
+  public cancelSessionRequests(sessionId: string): void {
+    for (const [requestId, request] of this.askedApprovals) {
+      if (request.sessionId !== sessionId) continue;
+      this.askedApprovals.delete(requestId); this.pending.settle(requestId, 'deny');
+    }
+    for (const [requestId, request] of this.askedQuestions) {
+      if (request.threadId !== sessionId) continue;
+      this.askedQuestions.delete(requestId); this.pendingQuestions.settle(requestId, DefaultUserResponder.answersFor(request.questions));
+    }
+  }
+
   /**
    * 提问上行：发 `question.request` 通知并等待 `question.respond`。
    *

@@ -1,3 +1,4 @@
+import { DeliveryEnvironmentDetails } from './DeliveryEnvironmentDetails.tsx';
 import * as React from 'react';
 import Alert from 'antd/es/alert';
 import Button from 'antd/es/button';
@@ -16,7 +17,10 @@ import { DeliveryPlanEditor } from './DeliveryPlanEditor.tsx';
 import { DeliveryEvidenceList } from './DeliveryEvidenceList.tsx';
 import { DeliveryFindings } from './DeliveryFindings.tsx';
 import { DeliveryLabels } from './DeliveryLabels.ts';
-import { DeliveryConversation } from './DeliveryConversation.tsx';
+import { DeliveryTaskBoard } from './DeliveryTaskBoard.tsx';
+import { DeliveryAttention } from './DeliveryAttention.tsx';
+import { DeliveryHistory, DeliveryAcceptanceSnapshot } from './DeliveryHistory.tsx';
+import { DeliveryUsageView } from './DeliveryUsageView.tsx';
 import './delivery.css';
 
 export function DeliveryTab(): React.ReactElement {
@@ -32,11 +36,13 @@ export function DeliveryTab(): React.ReactElement {
     <Typography.Paragraph type="secondary">{t('规划工作，在独立工作区执行，用验证和评审结果验收交付。')}</Typography.Paragraph>
     {state.error && <Alert type="error" showIcon message={state.error} />}
     {state.operation && <Alert type="info" showIcon message={t(state.operation) + '…'} action={<Button onClick={() => void controller.stop()}>{t('停止当前执行')}</Button>} />}
+    {state.snapshot && <><div className="delivery-toolbar">{state.snapshot.resources && <Typography.Text>{t('全局执行名额')}：{state.snapshot.resources.executions.active}/{state.snapshot.resources.executions.limit} · {t('重型验证')}：{state.snapshot.resources.checks.active}/{state.snapshot.resources.checks.limit}</Typography.Text>}</div><DeliveryAttention snapshot={state.snapshot} select={(id) => void controller.select(id)} /></>}
     <Collapse items={[{ key: 'create', label: t('新建交付单'), children: <Space direction="vertical" style={{ width: '100%' }}>
       <Input.TextArea aria-label={t('交付目标')} placeholder={t('例如：增加 CSV 导出，补齐测试和使用说明')} rows={3} value={state.goal} onChange={(event) => controller.draft({ goal: event.target.value })} />
       <Input.TextArea aria-label={t('验收要求')} placeholder={t('验收要求，每行一项；留空时以目标为准')} rows={2} value={state.acceptance} onChange={(event) => controller.draft({ acceptance: event.target.value })} />
       <Input.TextArea aria-label={t('验证命令')} placeholder={t('填写本项目实际使用的验证命令，每行一条')} rows={3} value={state.commands} onChange={(event) => controller.draft({ commands: event.target.value })} />
       <Space wrap><span>{t('任务并发')}</span><Select aria-label={t('任务并发')} value={state.concurrency} options={[1, 2, 3].map((value) => ({ value, label: String(value) }))} onChange={(concurrency: number) => controller.draft({ concurrency })} />
+        <Select aria-label={t('依赖准备策略')} value={state.dependencyPolicy} options={[{ value: 'manual', label: t('手动准备环境') }, { value: 'lockfile', label: t('按锁文件安装依赖') }]} onChange={(dependencyPolicy: 'manual' | 'lockfile') => controller.draft({ dependencyPolicy })} />
         <Button type="primary" disabled={busy || state.snapshot === null} onClick={() => void controller.create()}>{t('创建交付单')}</Button></Space>
       <Typography.Text type="secondary">{t('从当前已提交版本开始；原项目未提交的改动保留。验证命令由你配置，AI 计划不能修改这些命令。')}</Typography.Text>
     </Space> }]} defaultActiveKey={['create']} />
@@ -48,53 +54,35 @@ export function DeliveryTab(): React.ReactElement {
       {order && <div className="delivery-detail">
         <Space wrap><Typography.Title level={5} style={{ margin: 0 }}>{order.title}</Typography.Title><Tag>{t(DeliveryLabels.of(order.status))}</Tag><span>{t('计划版本')} {order.planVersion}</span></Space>
         <Typography.Paragraph>{order.goal}</Typography.Paragraph>
-        <div className="delivery-meta">{order.repo}<br />{t('基准版本')}：{order.base}</div>
+        <div className="delivery-meta">{order.repo}<br />{t('目标分支')}：{order.target?.ref.replace(/^refs\/heads\//, '') ?? t('旧记录，更新基准时使用当前分支')}<br />{t('基准版本')}：{order.base}</div>
         {order.error && <Alert type="warning" message={order.error} />}
         <Space wrap className="delivery-actions">
           <Button disabled={busy || running || order.status === 'accepted' || order.status === 'archived'} onClick={() => void controller.propose()}>{t('AI 拆分计划')}</Button>
-          <Button disabled={busy || running || !state.planDirty} onClick={() => void controller.savePlan()}>{t('保存计划')}</Button>
+          <Button disabled={busy || !state.planDirty || order.status === 'accepted' || order.status === 'archived'} onClick={() => void controller.savePlan()}>{running ? t('保存下一版草稿') : t('保存计划')}</Button>
+          <Button disabled={busy || running || order.status === 'accepted' || order.status === 'archived'} onClick={() => void controller.proposeAcceptance()}>{t('AI 完善交付验收要求')}</Button>
+          <Button disabled={busy || running || state.planDirty || order.status === 'accepted' || order.status === 'archived'} onClick={() => void controller.updateBase()}>{t('更新目标基准并重新规划')}</Button>
           <Button type="primary" disabled={busy || state.planDirty || order.tasks.length === 0 || order.status === 'accepted' || order.status === 'archived'} onClick={() => void controller.start()}>{order.status === 'paused' ? t('继续调度') : t('确认计划并开始')}</Button>
           <Button disabled={busy || order.status !== 'running'} onClick={() => void controller.pause()}>{t('暂停调度')}</Button>
           <Button danger disabled={!running && !busy} onClick={() => void controller.stop()}>{t('停止当前执行')}</Button>
-          <Button disabled={busy || running || !order.tasks.every((task) => task.status === 'ready' || task.status === 'integrated') || order.tasks.length === 0} onClick={() => void controller.integrate()}>{t('集成并验证')}</Button>
+          <Button disabled={busy || running || order.status === 'accepted' || order.status === 'archived' || !order.tasks.every((task) => task.status === 'ready' || task.status === 'integrated') || order.tasks.length === 0} onClick={() => void controller.integrate()}>{t('集成并验证')}</Button>
           <Button disabled={busy} onClick={() => void controller.report()}>{t('导出记录')}</Button>
         </Space>
-        <Collapse items={[{ key: 'plan', label: t('任务计划与依赖'), children: <DeliveryPlanEditor controller={controller} disabled={busy || running || order.status === 'accepted' || order.status === 'archived'} /> },
+        <Collapse items={[{ key: 'plan', label: t('任务计划与依赖'), children: <DeliveryPlanEditor controller={controller} disabled={busy || order.status === 'accepted' || order.status === 'archived'} /> },
           { key: 'checks', label: t('已授权的验证命令'), children: <pre className="delivery-output">{order.checks.map((check) => check.command).join('\n')}</pre> }]} />
-        <div className="delivery-board">
-          {order.tasks.map((task) => {
-            const attempt = task.attempts.at(-1);
-            return <Card key={task.id} size="small" title={task.title} extra={<Tag>{t(DeliveryLabels.of(task.status))}</Tag>}>
-              <Space direction="vertical" style={{ width: '100%' }}>
-                <Typography.Text type="secondary">{attempt ? t(DeliveryLabels.of(attempt.phase)) : (task.dependsOn.length > 0 ? t('等待前置任务') : t('等待启动'))}</Typography.Text>
-                {task.reason && <Alert type="warning" message={task.reason} />}
-                <Typography.Paragraph>{task.prompt}</Typography.Paragraph>
-                {task.dependsOn.length > 0 && <span>{t('前置任务')}：{task.dependsOn.map((id) => order.tasks.find((row) => row.id === id)?.title ?? id).join('、')}</span>}
-                <ul>{task.acceptance.map((criterion, index) => <li key={index}>{criterion}</li>)}</ul>
-                <Space wrap>
-                  <Button disabled={busy || task.workspace === undefined} onClick={() => void controller.inspect(task.id)}>{t('查看改动')}</Button>
-                  <Button danger disabled={busy || !['pending', 'queued', 'running', 'blocked'].includes(task.status)} onClick={() => void controller.cancel(task.id)}>{t('取消任务')}</Button>
-                </Space>
-                <div className="delivery-meta">{task.workspace}</div>
-                {attempt && <><span>{t('执行次数')}：{task.attempts.length} · {attempt.model}</span><Typography.Paragraph>{attempt.summary}</Typography.Paragraph>
-                  <DeliveryEvidenceList repo={order.repo} orderId={order.id} evidence={attempt.evidence} />
-                  {attempt.findings.map((finding) => <DeliveryFindings key={finding.id} finding={finding} taskId={task.id} controller={controller} disabled={busy || running} />)}
-                  {attempt.error && <Alert type="error" message={attempt.error} />}
-                  <Collapse items={[{ key: 'conversation', label: t('对话与工具轨迹'), children: <DeliveryConversation repo={order.repo} orderId={order.id} taskId={task.id} attemptId={attempt.id} running={task.status === 'running'} /> }, { key: 'attempts', label: t('执行记录'), children: <pre className="delivery-output">{JSON.stringify(task.attempts.map(({ evidence, ...row }) => ({ ...row, evidence: evidence.map(({ output, ...item }) => item) })), null, 2)}</pre> }]} />
-                </>}
-              </Space>
-            </Card>;
-          })}
-        </div>
+        {running && <Alert type="info" message={t('编辑并保存的是下一版草稿；当前执行仍使用已确认计划。停止当前执行后才能应用下一版。')} />}
+        {order.pendingPlan && <Alert type="info" message={t('下一版计划') + ' ' + order.pendingPlan.version} description={<>{t('受影响任务')}：{order.pendingPlan.affectedTaskIds.map((id) => order.pendingPlan?.tasks.find((task) => task.id === id)?.title ?? order.tasks.find((task) => task.id === id)?.title ?? id).join('、')}<br /><Button disabled={busy || running || state.planDirty || order.status === 'accepted' || order.status === 'archived'} onClick={() => void controller.applyDraft()}>{t('应用下一版计划')}</Button></>} />}
+        <DeliveryTaskBoard order={order} controller={controller} busy={busy} running={running} />
         {order.candidate && <Card title={t('交付候选')}>
           <Space direction="vertical" style={{ width: '100%' }}>
-            <div className="delivery-meta">{order.candidate.branch}<br />{order.candidate.commit}<br />{order.candidate.workspace}</div>
+            <div className="delivery-meta">{order.candidate.branch}<br />{t(order.candidate.commit ? '候选提交' : '读回提交')}：{order.candidate.commit || order.candidate.observedHead || '—'}<br />{order.candidate.workspace}</div>
+            <DeliveryAcceptanceSnapshot acceptance={order.candidate.acceptance} /><DeliveryEnvironmentDetails environment={order.candidate.environment} title={t('候选环境')} /><DeliveryUsageView label="独立评审用量" usage={order.candidate.reviewUsage} model={order.candidate.reviewModel} />
             <DeliveryEvidenceList repo={order.repo} orderId={order.id} evidence={order.candidate.evidence} />
-            {order.candidate.findings.map((finding) => <DeliveryFindings key={finding.id} finding={finding} taskId="candidate" controller={controller} disabled={busy || running} />)}
-            <Space wrap><Button disabled={busy} onClick={() => void controller.inspect('candidate')}>{t('查看集成改动')}</Button>
+            {order.candidate.findings.map((finding) => <DeliveryFindings key={finding.id} finding={finding} taskId="candidate" controller={controller} disabled={busy || running || order.status === 'accepted' || order.status === 'archived'} />)}
+            <Space wrap><Button disabled={busy || order.workspacesDiscarded === true} onClick={() => void controller.inspect('candidate')}>{t('查看集成改动')}</Button>
               <Button type="primary" disabled={busy || order.status !== 'awaiting_acceptance'} onClick={() => void controller.accept()}>{t('验收此版本')}</Button></Space>
           </Space>
         </Card>}
+        <DeliveryHistory order={order} controller={controller} />
         <Space wrap>
           <Button disabled={busy || running} onClick={() => void controller.archive(false)}>{t('归档并保留工作区')}</Button>
           <Popconfirm title={t('清理本交付单的工作区？执行记录仍会保留。')} onConfirm={() => controller.archive(true)}>

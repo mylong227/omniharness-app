@@ -36,7 +36,7 @@
 // 直跑：node --test web/test/streamScrollCoverage.test.mjs（需先 npm run web:build）。
 import assert from 'node:assert/strict';
 import { test } from 'vitest';
-import { openStubSession, CdpSession } from './browserHarness.ts';
+import { openConversationStubSession, CdpSession } from './browserHarness.ts';
 
 /** 单条滚动样本（evaluate 返回的 samples 元素形状）。 */
 interface CoverageSample {
@@ -58,7 +58,7 @@ const MIN_COVERAGE = 60;
  */
 async function seedLongStream(cdp: CdpSession) {
   await cdp.evaluate(`(function(){
-    var push = window.__PUSH__;
+    var push = window.__PUSH_TO_ACTIVE__;
     var n = 0;
     for (var g = 0; g < 18; g++) {
       push({ method:'thread.event', params:{ event:{ id:'u'+g, type:'user', timestamp:n++, payload:{ content:'任务 ' + g } } } });
@@ -132,14 +132,14 @@ async function seedNullRenderedMix(cdp: CdpSession) {
   // 分批推（每批 20 条）：与真实装载/流式的到达形态一致。
   for (let i = 0; i < events.length; i += 20) {
     const envs = events.slice(i, i + 20).map((e) => ({ method: 'thread.event', params: { event: e } }));
-    await cdp.evaluate(`(function(){ var a=${JSON.stringify(envs)}; for (var k=0;k<a.length;k++) window.__PUSH__(a[k]); return true; })()`);
+    await cdp.evaluate(`(function(){ var a=${JSON.stringify(envs)}; for (var k=0;k<a.length;k++) window.__PUSH_TO_ACTIVE__(a[k]); return true; })()`);
     await new Promise((r) => setTimeout(r, 150));
   }
   await new Promise((r) => setTimeout(r, 1200));
 }
 
 test('① 长块流：跳转滚动不得出现「视口全是占位」的空洞', { timeout: 120_000 }, async (t) => {
-  const page = await openStubSession(t);
+  const page = await openConversationStubSession(t);
   if (page === null) return;
   try {
     await seedLongStream(page.cdp);
@@ -162,7 +162,7 @@ test('① 长块流：跳转滚动不得出现「视口全是占位」的空洞'
 });
 
 test('② 零高空块混杂流：跳转滚动不得空白，且 DOM 里不得有 0 高的块', { timeout: 120_000 }, async (t) => {
-  const page = await openStubSession(t);
+  const page = await openConversationStubSession(t);
   if (page === null) return;
   try {
     await seedNullRenderedMix(page.cdp);

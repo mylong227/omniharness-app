@@ -8,27 +8,36 @@ import type { DeliveryEvidence } from '../../../../types/delivery/DeliveryEviden
 import { DeliveryGit } from './DeliveryGit.ts';
 import { DeliveryCapacity } from './DeliveryCapacity.ts';
 import { DeliveryProcess } from './DeliveryProcess.ts';
+import { DeliveryEnvironmentInspector } from './DeliveryEnvironmentInspector.ts';
 
 /** Check evidence is usable only for the exact source snapshot it verified. */
 export class VerificationService {
   public constructor(private readonly git: DeliveryGit, private readonly capacity: DeliveryCapacity, private readonly processRunner = new DeliveryProcess()) {}
 
-  public async run(workspace: string, checks: readonly DeliveryCheck[], attemptId: string, temp: string, signal: AbortSignal, save: (evidence: DeliveryEvidence) => void): Promise<string> {
+  public async run(workspace: string, checks: readonly DeliveryCheck[], attemptId: string, temp: string, signal: AbortSignal, save: (evidence: DeliveryEvidence) => void, skipped: readonly DeliveryCheck[] = [], variables: Readonly<Record<string, string>> = {}): Promise<string> {
     return this.capacity.use(signal, async () => {
       const revision = await this.git.revision(workspace, signal);
-      for (const check of checks) {
+      for (const check of skipped) this.record(workspace, check, attemptId, temp, revision, 'skipped', null, AppText.t('未选择为本任务检查；候选集成时仍执行全部检查'), new Date().toISOString(), save);
+      for (const [index, check] of checks.entries()) {
         signal.throwIfAborted();
         const startedAt = new Date().toISOString();
-        const result = await this.processRunner.run(check.command, workspace, join(temp, attemptId), check.timeoutMs, signal);
+        const environment = await new DeliveryEnvironmentInspector(this.processRunner).inspect(check.command, workspace, join(temp, attemptId), signal, variables);
+        const result = await this.processRunner.run(check.command, workspace, join(temp, attemptId), check.timeoutMs, signal, variables);
         const fresh = await this.git.revision(workspace) === revision;
-        const status = result.canceled ? 'canceled' : !fresh ? 'stale' : result.exitCode === 0 ? 'passed' : 'failed';
-        const id = randomUUID();
-        const logs = join(dirname(temp), 'evidence'); mkdirSync(logs, { recursive: true });
-        writeFileSync(join(logs, id + '.log'), result.output, { encoding: 'utf8', mode: 0o600 });
-        save({ id, name: check.name, attemptId, revision, command: check.command, cwd: workspace, node: process.version, executable: process.execPath, startedAt, endedAt: new Date().toISOString(), exitCode: result.exitCode, status, output: result.output.slice(0, 16000), outputTruncated: result.output.length > 16000 });
-        if (status !== 'passed') throw new Error(AppText.t('验证未通过：') + check.name + '（' + status + '）');
+        const status = result.reason === 'timed_out' ? 'timed_out' : result.reason === 'canceled' || signal.aborted ? 'canceled' : result.reason !== 'completed' ? 'failed' : !fresh ? 'stale' : result.exitCode === 0 ? 'passed' : 'failed';
+        this.record(workspace, check, attemptId, temp, revision, status, result.exitCode, result.output, startedAt, save, result.reason, environment);
+        if (status !== 'passed') {
+          for (const pending of checks.slice(index + 1)) this.record(workspace, pending, attemptId, temp, revision, 'not_run', null, AppText.t('前置检查未通过，未执行后续检查'), new Date().toISOString(), save);
+          throw new Error(AppText.t('验证未通过：') + check.name + '（' + status + '）');
+        }
       }
       return revision;
     });
+  }
+
+  private record(workspace: string, check: DeliveryCheck, attemptId: string, temp: string, revision: string, status: DeliveryEvidence['status'], exitCode: number | null, output: string, startedAt: string, save: (evidence: DeliveryEvidence) => void, reason = output, environment?: DeliveryEvidence['environment']): void {
+    const id = randomUUID(); const logs = join(dirname(temp), 'evidence'); mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, id + '.log'), output, { encoding: 'utf8', mode: 0o600 });
+    save({ id, name: check.name, attemptId, revision, command: check.command, cwd: workspace, node: process.version, executable: process.execPath, startedAt, endedAt: new Date().toISOString(), exitCode, status, reason: reason.slice(0, 4000), ...(environment === undefined ? {} : { environment }), output: output.slice(0, 16000), outputTruncated: output.length > 16000 });
   }
 }

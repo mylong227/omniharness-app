@@ -11,6 +11,8 @@ import { DeliveryOrderState } from './DeliveryOrderState.ts';
 import { VerificationService } from './VerificationService.ts';
 import { TaskReviewService } from './TaskReviewService.ts';
 import type { DeliveryRuntimeFactory } from './DeliveryRuntimeFactory.ts';
+import { DeliveryEnvironmentManager } from './DeliveryEnvironmentManager.ts';
+import { DeliveryUsageCollector } from './DeliveryUsageCollector.ts';
 
 /** Owns one task attempt, including source-bound checks and review. */
 export class TaskExecutionService {
@@ -70,24 +72,31 @@ export class TaskExecutionService {
         }
         attemptId = randomUUID();
         const id = attemptId;
+        const environments = new DeliveryEnvironmentManager(this.repository.directory);
+        const environment = await environments.create(id, fresh.dependencyPolicy ?? 'manual', controller.signal);
         const sessionId = 'sess_delivery_' + id.replaceAll('-', '');
+        try {
         this.update(orderId, (record) => {
           const row = DeliveryOrderState.task(record, taskId);
           row.status = 'running'; delete row.reason;
-          row.attempts.push({ id, sessionId, model: factory.model.name, startedAt: new Date().toISOString(), inputs, status: 'running', phase: 'implementing', evidence: [], findings: [] });
+          row.attempts.push({ id, sessionId, model: factory.model.name, startedAt: new Date().toISOString(), inputs, environment, status: 'running', phase: 'preparing', evidence: [], findings: [] });
         });
-        const outcome = await factory.execute(workspace, sessionId, prompt + AppText.t('\n\n验收要求：\n') + current.acceptance.join('\n') + AppText.t('\n\n前次评审待处理问题：\n') + JSON.stringify(current.attempts.at(-1)?.findings.filter((finding) => finding.status === 'open') ?? []), controller.signal);
+        try { await environments.prepare(workspace, environment, controller.signal); }
+        finally { this.update(orderId, (record) => { DeliveryOrderState.attempt(record, taskId, id).environment = environment; }); }
+        this.update(orderId, (record) => { DeliveryOrderState.attempt(record, taskId, id).phase = 'implementing'; });
+        const outcome = await factory.execute(workspace, sessionId, prompt + AppText.t('\n\n验收要求：\n') + current.acceptance.join('\n') + AppText.t('\n\n预期产出：\n') + (current.outputs ?? []).join('\n') + AppText.t('\n\n任务服务端口：') + environment.port + AppText.t('。使用环境变量 PORT；临时目录由本任务独占。') + AppText.t('\n\n前次评审待处理问题：\n') + JSON.stringify(current.attempts.at(-1)?.findings.filter((finding) => finding.status === 'open') ?? []), controller.signal, environment);
         controller.signal.throwIfAborted();
         if (outcome.aborted || outcome.truncated || outcome.persisted === false || outcome.verificationState === 'failed') throw new Error(AppText.t('任务未完成或执行记录未成功保存'));
-        this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.summary = outcome.finalText ?? ''; row.phase = 'verifying'; });
+        this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.summary = outcome.finalText ?? ''; row.usage = DeliveryUsageCollector.from(outcome.events); row.phase = 'verifying'; });
         const revision = await this.verification.run(workspace, fresh.checks.filter((check) => current.checkNames.length === 0 || current.checkNames.includes(check.name)), id, join(this.repository.directory, 'tmp'), controller.signal,
-          (evidence) => this.update(orderId, (record) => { DeliveryOrderState.attempt(record, taskId, id).evidence.push(evidence); }));
+          (evidence) => this.update(orderId, (record) => { DeliveryOrderState.attempt(record, taskId, id).evidence.push(evidence); }), fresh.checks.filter((check) => current.checkNames.length > 0 && !current.checkNames.includes(check.name)), environment.variables);
         this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.revision = revision; row.phase = 'reviewing'; });
         const reviewed = await this.review.review(workspace, fresh.base, current.acceptance, factory.model, controller.signal);
-        this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.reviewRevision = reviewed.revision; row.findings = reviewed.findings; });
+        this.update(orderId, (record) => { const row = DeliveryOrderState.attempt(record, taskId, id); row.reviewRevision = reviewed.revision; row.findings = reviewed.findings; row.reviewUsage = reviewed.usage; row.reviewModel = factory.model.name; });
         if (reviewed.findings.length > 0) throw new Error(AppText.t('独立评审发现问题，请处理后继续'));
         await this.finalize(orderId, taskId, controller.signal);
         return { ...outcome, verificationState: undefined };
+        } finally { environments.release(environment); }
       });
       if (admitted !== undefined) return admitted;
       while (this.repository.get(orderId).status === 'paused') await delay(100, undefined, { signal: controller.signal });
@@ -111,6 +120,7 @@ export class TaskExecutionService {
 
   public async finalize(orderId: string, taskId: string, signal?: AbortSignal): Promise<void> {
     const order = this.repository.get(orderId);
+    DeliveryOrderState.assertMutable(order);
     const task = DeliveryOrderState.task(order, taskId);
     const attempt = task.attempts.at(-1);
     if (task.workspace === undefined || attempt?.revision === undefined || !DeliveryOrderState.verified(attempt, attempt.revision, order.checks.filter((check) => task.checkNames.length === 0 || task.checkNames.includes(check.name)).length)) throw new Error(AppText.t('验证或评审尚未闭环'));
@@ -119,7 +129,7 @@ export class TaskExecutionService {
       const current = DeliveryOrderState.task(record, taskId);
       const row = DeliveryOrderState.attempt(record, taskId, attempt.id);
       if (current.attempts.at(-2)?.artifact !== artifact) DeliveryOrderState.invalidate(record, taskId, AppText.t('上游成果已变化，请重新执行'), false);
-      row.artifact = artifact; row.status = 'ready'; row.phase = 'finished'; row.endedAt = new Date().toISOString();
+      row.artifact = artifact; row.status = 'ready'; row.phase = 'finished'; row.endedAt = new Date().toISOString(); delete row.error;
       current.status = 'ready'; delete current.reason;
     });
   }

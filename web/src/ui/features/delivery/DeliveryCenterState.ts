@@ -14,6 +14,8 @@ export interface DeliveryCenterState {
   readonly commands: string;
   readonly acceptance: string;
   readonly concurrency: number;
+  readonly dependencyPolicy: 'manual' | 'lockfile';
+  readonly criteriaDraft: string;
   readonly inspection: { workspace: string; patch: string; revision: string } | null;
   readonly report: string | null;
 }

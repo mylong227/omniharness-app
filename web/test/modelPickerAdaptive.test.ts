@@ -37,17 +37,10 @@ const CATALOG = {
 /** stub 页：默认桩 + 目录覆盖 + config.update 记录 params（钳制断言要读写回的 patch）。 */
 function stubWithCatalog(): string {
   const base = stubHtmlCdp();
-  const marker = 'RPC_CALLS.push({ method: method });';
-  assert.ok(base.includes(marker), 'stub 源码口径变了：RPC_CALLS.push 行找不到');
-  return base
-    .replace(
-      marker,
-      "RPC_CALLS.push({ method: method, params: (function(){ try { return JSON.parse(opts.body||'{}').params; } catch(e) { return undefined; } })() });",
-    )
-    .replace(
+  return base.replace(
       '<script>',
       `<script>window.__RPC_OVERRIDES__ = { 'model.catalog': ${JSON.stringify(CATALOG)} };</script><script>`,
-    );
+  );
 }
 
 /** 打开「模型与推理强度」弹窗并等菜单出现（已在开态则直接复用——档位段点击不关弹窗）。 */

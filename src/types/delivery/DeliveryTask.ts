@@ -7,6 +7,7 @@ export interface DeliveryTask {
   acceptance: string[];
   dependsOn: string[];
   checkNames: string[];
+  outputs?: string[];
   status: 'pending' | 'queued' | 'running' | 'blocked' | 'ready' | 'integrated' | 'failed' | 'canceled' | 'interrupted';
   reason?: string;
   workspace?: string;

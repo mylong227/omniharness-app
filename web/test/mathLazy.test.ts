@@ -16,7 +16,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'vitest';
-import { openStubSession } from './browserHarness.ts';
+import { openConversationStubSession } from './browserHarness.ts';
 
 const ASSETS = join('web', 'dist', 'assets');
 
@@ -28,20 +28,12 @@ test('数学懒加载：入口不含 KaTeX，公式最终渲染成 KaTeX 且不�
   assert.doesNotMatch(entryText, /KaTeX/, '入口 chunk 又含 KaTeX 实现：懒加载被改回静态 import');
 
   // ①② 真浏览器：发一条带公式的助手消息，等它升级完成。
-  const page = await openStubSession(t, { stub: '_math-lazy.html', width: 1200, height: 800 });
+  const page = await openConversationStubSession(t, { stub: '_math-lazy.html', width: 1200, height: 800 });
   if (page === null) return;
   try {
     await page.cdp.waitFor("!!document.querySelector('.composer-input textarea')", 8000);
-    // 先造出一个当前会话（推送 thread.event 需要 thread 上下文）。
-    await page.cdp.evaluate(
-      `(function(){ var ta=document.querySelector('.composer-input textarea'); var b=document.querySelector('button.send'); if(ta&&b){ ta.value='公式渲染'; ta.dispatchEvent(new Event('input',{bubbles:true})); b.click(); } return true; })()`,
-    );
-    await page.cdp.waitFor('!!window.__RESOLVE_TURN__', 8000);
-    await page.cdp.evaluate(
-      "window.__RESOLVE_TURN__ && window.__RESOLVE_TURN__({ threadId:'math-t1', finalText:'', steps:1 });",
-    );
     const tex = '行内 $x^2 + y^2$ 与块级公式：\n\n$$\n\\frac{a}{b}\n$$';
-    await page.cdp.push({
+    await page.cdp.evaluate('window.__PUSH_TO_ACTIVE__(' + JSON.stringify({
       method: 'thread.event',
       params: {
         event: {
@@ -51,7 +43,7 @@ test('数学懒加载：入口不含 KaTeX，公式最终渲染成 KaTeX 且不�
           payload: { content: tex },
         },
       },
-    });
+    }) + '); true;');
 
     const upgraded = await page.cdp.waitFor("document.querySelectorAll('.katex').length >= 2", 8000);
     assert.ok(upgraded, '公式最终没有变成 KaTeX（异步 chunk 未接上或升级函数未执行）');

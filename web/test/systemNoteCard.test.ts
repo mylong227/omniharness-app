@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { test } from 'vitest';
-import { openStubSession } from './browserHarness.ts';
+import { openConversationStubSession, prepareConversationStub } from './browserHarness.ts';
 import type { CdpSession } from './browserHarness.ts';
 
 /** 压缩证据（与内核 alpha.21 同形的 base64url JSON）。 */
@@ -66,7 +66,7 @@ const SHORT_NOTE = '系统提示：本轮的压缩与记忆内容已按单行注
  */
 async function seedThread(cdp: CdpSession): Promise<void> {
   await cdp.evaluate(`(function(){
-    var push = window.__PUSH__;
+    var push = window.__PUSH_TO_ACTIVE__;
     var n = 0;
     var base = Date.now();
     var ev = function(type, payload) {
@@ -83,7 +83,7 @@ async function seedThread(cdp: CdpSession): Promise<void> {
 }
 
 test('注入注：压缩游标与工作流记忆各一行（无展开、透明背景、证据不进 DOM）（真浏览器）', async (t) => {
-  const opened = await openStubSession(t, { width: 1180, height: 860 });
+  const opened = await openConversationStubSession(t, { width: 1180, height: 860 });
   if (!opened) return;
   const { cdp, close } = opened;
   try {
@@ -196,9 +196,12 @@ test('注入注：压缩游标与工作流记忆各一行（无展开、透明�
 async function reopenWithTheme(cdp: CdpSession, theme: 'dark' | 'light'): Promise<void> {
   // 显式 reload（不靠 URL 差异触发）：本判据中途回写过 hash，navigate 同址会变成同文档
   // 导航（不重载）⇒ data-theme 保持 boot 时的 system 值，截图主题就错了（2026-11-28 实测）。
+  await cdp.evaluate("(function(){var back=Array.from(document.querySelectorAll('button')).find(function(b){return (b.textContent||'').trim()==='返回工作区';});if(back)back.click();return true;})()");
+  if (!await cdp.waitFor("!!document.querySelector('.composer-input textarea')", 10000)) throw new Error('The visual fixture did not return to the conversation');
   await cdp.evaluate(`localStorage.setItem('omni-theme', ${JSON.stringify(theme)})`);
   await cdp.evaluate('location.reload()');
   await cdp.waitMounted();
+  await prepareConversationStub(cdp);
   await seedThread(cdp);
   const actual = await cdp.evaluate("document.documentElement.getAttribute('data-theme')");
   if (actual !== theme) {
@@ -207,7 +210,7 @@ async function reopenWithTheme(cdp: CdpSession, theme: 'dark' | 'light'): Promis
 }
 
 test('注入注：窄窗 390 不横向溢出，单行注不折行不撑高（真浏览器）', async (t) => {
-  const opened = await openStubSession(t, { width: 390, height: 780 });
+  const opened = await openConversationStubSession(t, { width: 390, height: 780 });
   if (!opened) return;
   const { cdp, close } = opened;
   try {

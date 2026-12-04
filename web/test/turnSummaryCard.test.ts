@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { test } from 'vitest';
-import { openStubSession } from './browserHarness.ts';
+import { openConversationStubSession } from './browserHarness.ts';
 
 /** 三文件样例 diff：一个新建、两个改写（覆盖 create / modify 两组的增删形态）。 */
 const DIFF = [
@@ -32,12 +32,12 @@ const DIFF = [
 
 test('回合结果卡：生成/修改分组 + 增删统计 + 打开/下载/差异（真浏览器）', async (t) => {
   // 1100px：宽于 1024px 断点——「差异」文字按钮在窄屏会让位（行点击仍可打开文件面板）。
-  const opened = await openStubSession(t, { width: 1100, height: 800 });
+  const opened = await openConversationStubSession(t, { width: 1100, height: 800 });
   if (!opened) return;
   const { cdp, close } = opened;
   try {
     await cdp.evaluate(`(function(){
-      var push = window.__PUSH__;
+      var push = window.__PUSH_TO_ACTIVE__;
       var n = 0;
       var base = Date.now();
       var ev = function(type, payload) {
@@ -193,12 +193,12 @@ test('回合结果卡：生成/修改分组 + 增删统计 + 打开/下载/差�
 });
 
 test('非标准 diff：退回原始 diff 呈现，不静默吞内容（真浏览器）', async (t) => {
-  const opened = await openStubSession(t, { width: 760, height: 600 });
+  const opened = await openConversationStubSession(t, { width: 760, height: 600 });
   if (!opened) return;
   const { cdp, close } = opened;
   try {
     await cdp.evaluate(`(function(){
-      var push = window.__PUSH__;
+      var push = window.__PUSH_TO_ACTIVE__;
       var ev = function(id, type, payload) {
         push({ method: 'thread.event', params: { event: { id: id, type: type, timestamp: Date.now(), payload: payload } } });
       };

@@ -37,6 +37,12 @@ export class TaskOrchestrator {
     this.changed(this.repository.change(id, (record) => {
       record.status = 'running';
       for (const task of record.tasks) if (task.status === 'canceled' || task.status === 'blocked') { task.status = 'pending'; delete task.reason; }
+      for (const task of record.tasks) {
+        if (task.status === 'ready' || task.status === 'integrated') continue;
+        const waiting = task.dependsOn.filter((dependency) => !['ready', 'integrated'].includes(record.tasks.find((row) => row.id === dependency)?.status ?? ''));
+        task.status = waiting.length > 0 ? 'blocked' : 'queued';
+        task.reason = waiting.length > 0 ? AppText.t('等待上游成果：') + waiting.map((dependency) => record.tasks.find((row) => row.id === dependency)?.title ?? dependency).join('、') : AppText.t('等待执行资源，每单并发上限：') + record.concurrency;
+      }
     }));
     const completion = this.run(id, controller.signal, factory, ports).finally(() => { this.active.delete(id); });
     this.active.set(id, { controller, completion });

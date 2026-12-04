@@ -61,6 +61,7 @@ export class DeliveryRepository {
       if (order.status !== 'running' && order.status !== 'paused') continue;
       this.change(order.id, (record) => {
         record.status = 'needs_attention';
+        if (record.candidate !== undefined && (record.candidate.status === 'running' || (record.candidate.status === undefined && record.candidate.commit === ''))) { record.candidate.status = 'interrupted'; delete record.candidate.observedHead; record.candidate.endedAt = new Date().toISOString(); record.candidate.error = AppText.t('集成执行已中断，请核对候选工作区后重新集成'); }
         for (const task of record.tasks) {
           if (!['running', 'queued'].includes(task.status)) continue;
           task.status = 'interrupted';

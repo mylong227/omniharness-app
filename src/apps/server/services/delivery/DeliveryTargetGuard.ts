@@ -1,0 +1,21 @@
+import { AppText } from '../../../i18n/AppText.ts';
+import type { DeliveryOrder } from '../../../../types/delivery/DeliveryOrder.ts';
+import { DeliveryGit } from './DeliveryGit.ts';
+
+/** Pins the integration target independently from the user's current branch. */
+export class DeliveryTargetGuard {
+  public constructor(private readonly git: DeliveryGit) {}
+
+  public async capture(repo: string): Promise<{ ref: string; commit: string }> {
+    const ref = await this.git.run(repo, ['symbolic-ref', 'HEAD']);
+    const commit = await this.git.run(repo, ['rev-parse', '--verify', ref]);
+    return { ref, commit };
+  }
+
+  public async assertCurrent(order: DeliveryOrder, signal?: AbortSignal): Promise<void> {
+    const target = order.target ?? { ref: 'HEAD', commit: order.base };
+    if (await this.git.run(order.repo, ['rev-parse', '--verify', target.ref], signal) !== target.commit) {
+      throw new Error(AppText.t('目标分支已变化，请更新基准并重新执行任务后再集成或验收'));
+    }
+  }
+}

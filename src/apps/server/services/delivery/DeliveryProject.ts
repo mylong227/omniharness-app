@@ -1,4 +1,7 @@
 import { AppText } from '../../../i18n/AppText.ts';
+import { DeliveryTargetGuard } from './DeliveryTargetGuard.ts';
+import { DeliveryPlanService } from './DeliveryPlanService.ts';
+import { DeliveryAttentionBuilder } from './DeliveryAttentionBuilder.ts';
 import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -27,6 +30,7 @@ export class DeliveryProject {
   private readonly execution: TaskExecutionService;
   private readonly orchestrator: TaskOrchestrator;
   private readonly integration: IntegrationService;
+  private readonly planService: DeliveryPlanService;
   private readonly operations = new Set<string>();
   private closed = false;
 
@@ -35,12 +39,13 @@ export class DeliveryProject {
     directory: string,
     ports: () => SubagentPortsShape,
     private readonly factory: () => DeliveryRuntimeFactory,
-    capacity: DeliveryCapacity,
-    validationCapacity: DeliveryCapacity,
+    private readonly capacity: DeliveryCapacity,
+    private readonly validationCapacity: DeliveryCapacity,
     private readonly notify: (params: Record<string, unknown>) => void,
   ) {
     this.repository = new DeliveryRepository(directory, () => { this.orchestrator?.abortAll(); this.integration?.abortAll(); });
     this.git = new DeliveryGit(join(directory, 'indices'));
+    this.planService = new DeliveryPlanService(this.repository, this.git);
     this.workspaces = new TaskWorkspaceManager(this.git, directory);
     const changed = (order: DeliveryOrder): void => {
       try { this.notify({ repo, orderId: order.id, sequence: this.repository.sequence() }); } catch { /* Persisted state remains authoritative. */ }
@@ -49,13 +54,13 @@ export class DeliveryProject {
     const review = new TaskReviewService(this.git);
     this.execution = new TaskExecutionService(this.repository, this.git, capacity, verification, review, changed);
     this.orchestrator = new TaskOrchestrator(this.repository, this.workspaces, this.execution, ports, factory, changed);
-    this.integration = new IntegrationService(this.repository, this.git, this.workspaces, verification, review, factory, changed);
+    this.integration = new IntegrationService(this.repository, this.git, this.workspaces, verification, review, factory, changed, validationCapacity);
     this.repository.recover();
   }
 
   public list(): DeliverySnapshot {
     const orders = this.repository.list();
-    return { repo: this.repo, sequence: this.repository.sequence(), orders: orders.map((order) => ({ id: order.id, title: order.title, status: order.status, version: order.version, planVersion: order.planVersion, taskCount: order.tasks.length, readyCount: order.tasks.filter((task) => task.status === 'ready' || task.status === 'integrated').length, updatedAt: order.updatedAt })), active: orders.filter((order) => this.busy(order.id)).length };
+    return { repo: this.repo, sequence: this.repository.sequence(), orders: orders.map((order) => ({ id: order.id, title: order.title, status: order.status, version: order.version, planVersion: order.planVersion, taskCount: order.tasks.length, readyCount: order.tasks.filter((task) => task.status === 'ready' || task.status === 'integrated').length, updatedAt: order.updatedAt })), active: orders.filter((order) => this.busy(order.id)).length, ...DeliveryAttentionBuilder.from(orders), resources: { executions: this.capacity.snapshot(), checks: this.validationCapacity.snapshot() } };
   }
 
   public async get(id: string): Promise<DeliveryOrder> {
@@ -64,6 +69,12 @@ export class DeliveryProject {
 
   private async refresh(id: string): Promise<DeliveryOrder> {
     let order = this.repository.get(id);
+    if (!this.busy(id) && order.status !== 'accepted' && order.status !== 'archived' && order.candidate?.status === 'interrupted' && order.candidate.observedHead === undefined) {
+      await this.workspaces.validate(order, 'candidate', order.candidate.workspace, order.candidate.branch);
+      const observedHead = await this.git.run(order.candidate.workspace, ['rev-parse', 'HEAD']);
+      if (this.repository.get(id).version !== order.version || this.busy(id)) return this.repository.get(id);
+      order = this.repository.change(id, (record) => { if (record.candidate !== undefined) record.candidate.observedHead = observedHead; });
+    }
     if (!this.busy(id) && order.status !== 'accepted' && order.status !== 'archived') {
       for (const task of order.tasks) {
         if (!['ready', 'integrated'].includes(task.status) || task.workspace === undefined) continue;
@@ -87,11 +98,12 @@ export class DeliveryProject {
     if (existing !== undefined) return existing;
     const goal = DeliveryInput.text(params['goal'], AppText.t('目标'));
     const checks = DeliveryInput.checks(params['checks']);
-    const base = await this.git.run(this.repo, ['rev-parse', 'HEAD']);
+    const target = await new DeliveryTargetGuard(this.git).capture(this.repo);
+    const base = target.commit;
     const now = new Date().toISOString();
     const acceptance = DeliveryInput.strings(params['acceptance'] ?? [goal], AppText.t('验收项'));
     return this.repository.add({
-      id: randomUUID(), requestId, repo: this.repo, base, createdAt: now, updatedAt: now,
+      id: randomUUID(), requestId, repo: this.repo, base, target, dependencyPolicy: params['dependencyPolicy'] === 'lockfile' ? 'lockfile' : 'manual', createdAt: now, updatedAt: now,
       title: DeliveryInput.text(params['title'] ?? goal.slice(0, 80), AppText.t('标题'), 120),
       goal, acceptance: acceptance.length === 0 ? [goal] : acceptance, checks,
       concurrency: DeliveryInput.concurrency(params['concurrency'] ?? 2),
@@ -105,7 +117,7 @@ export class DeliveryProject {
     const version = order.version;
     const response = await this.factory().model.generate({
       messages: [
-        { role: 'system', content: 'OMNI_DELIVERY_PLAN. Propose 1-5 small coding tasks for one repository. Return JSON only: {"tasks":[{"id":"task1","title":"title","prompt":"specific work","acceptance":["verifiable criterion"],"dependsOn":[]}]}. Independent tasks may run in separate worktrees. Specify dependencies for shared interfaces. Do not propose or change verification commands. The user must confirm the plan before execution.' },
+        { role: 'system', content: 'OMNI_DELIVERY_PLAN. Propose 1-5 small coding tasks for one repository. Return JSON only: {"tasks":[{"id":"task1","title":"title","prompt":"specific work","acceptance":["verifiable criterion"],"outputs":["expected file or behavior"],"dependsOn":[]}]}. Independent tasks may run in separate worktrees. Specify dependencies for shared interfaces. Do not propose or change verification commands. The user must confirm the plan before execution.' },
         { role: 'user', content: JSON.stringify({ goal: order.goal, acceptance: order.acceptance }) },
       ], tools: [], maxOutputTokens: 4096,
     });
@@ -116,23 +128,26 @@ export class DeliveryProject {
   }
 
   public savePlan(id: string, params: Record<string, unknown>): DeliveryOrder {
-    this.requireIdle(id);
-    return this.applyPlan(id, params);
+    if (!this.orchestrator.isActive(id) || this.operations.has(id) || this.integration.isActive(id) || this.closed) this.requireIdle(id);
+    return this.planService.save(id, params, this.orchestrator.isActive(id));
   }
 
   private applyPlan(id: string, params: Record<string, unknown>): DeliveryOrder {
-    const tasks = DeliveryInput.tasks(params['tasks']);
-    const current = this.repository.get(id);
-    if (params['planVersion'] !== current.planVersion) throw new Error(AppText.t('计划已变化，请刷新后保存'));
-    for (const task of tasks) if (task.checkNames.some((name) => !current.checks.some((check) => check.name === name))) throw new Error(AppText.t('任务引用了不存在的验证项'));
-    return this.repository.change(id, (order) => {
-      if (order.status === 'accepted' || order.status === 'archived') throw new Error(AppText.t('已验收的交付单不可修改'));
-      if (order.tasks.length > 0) {
-        order.plans.push({ version: order.planVersion, tasks: order.tasks });
-        order.planVersion++;
-        delete order.workflowRunId; delete order.candidate;
-      }
-      order.tasks = tasks; order.status = 'draft'; delete order.error;
+    return this.planService.save(id, params, false);
+  }
+
+  public async applyDraft(id: string): Promise<DeliveryOrder> { return this.operation(id, async () => this.planService.applyDraft(id)); }
+  public async updateBase(id: string): Promise<DeliveryOrder> { return this.operation(id, async () => this.planService.updateBase(id)); }
+
+  public async proposeAcceptance(id: string, currentAcceptance?: unknown): Promise<string[]> {
+    return this.operation(id, async () => {
+      const order = this.repository.get(id);
+      const acceptanceInput = currentAcceptance === undefined ? order.acceptance : DeliveryInput.strings(currentAcceptance, AppText.t('验收项'));
+      const response = await this.factory().model.generate({ messages: [{ role: 'system', content: 'OMNI_DELIVERY_CRITERIA. Propose concrete, verifiable acceptance criteria for the entire delivery goal. Return JSON only: {"acceptance":["criterion"]}. Do not claim implementation or verification happened.' }, { role: 'user', content: JSON.stringify({ goal: order.goal, acceptance: acceptanceInput }) }], tools: [], maxOutputTokens: 2048 });
+      if (this.closed || this.repository.get(id).version !== order.version) throw new Error(AppText.t('交付单已变化，请重新生成'));
+      const acceptance = DeliveryInput.strings(DeliveryInput.record(DeliveryInput.modelJson(response.text ?? ''))['acceptance'], AppText.t('验收项'));
+      if (acceptance.length === 0) throw new Error(AppText.t('至少需要一项交付验收要求'));
+      return acceptance;
     });
   }
 
@@ -148,12 +163,13 @@ export class DeliveryProject {
   }
   public pause(id: string): DeliveryOrder { this.orchestrator.pause(id); return this.repository.get(id); }
   public async stop(id: string): Promise<DeliveryOrder> { await this.orchestrator.stop(id); await this.integration.cancel(id); return this.repository.get(id); }
-  public cancelTask(id: string, taskId: string): DeliveryOrder { this.execution.cancel(id, taskId); return this.repository.get(id); }
+  public cancelTask(id: string, taskId: string): DeliveryOrder { DeliveryOrderState.assertMutable(this.repository.get(id)); this.execution.cancel(id, taskId); return this.repository.get(id); }
   public async integrate(id: string): Promise<DeliveryOrder> { return this.operation(id, async () => { await this.refresh(id); return this.integration.integrate(id); }); }
   public async accept(id: string, commit: string): Promise<DeliveryOrder> { return this.operation(id, async () => { await this.refresh(id); return this.integration.accept(id, commit); }); }
 
   public async resolveFinding(id: string, taskId: string, findingId: string, resolution: string, reason: string): Promise<DeliveryOrder> {
     return this.operation(id, async () => {
+    DeliveryOrderState.assertMutable(this.repository.get(id));
     if (resolution !== 'dismissed' && resolution !== 'accepted') throw new Error(AppText.t('修复问题后请重新执行验证和评审'));
     this.repository.change(id, (order) => {
       const findings = taskId === 'candidate' ? order.candidate?.findings : DeliveryOrderState.task(order, taskId).attempts.at(-1)?.findings;
@@ -163,7 +179,7 @@ export class DeliveryProject {
       finding.status = resolution; finding.resolution = DeliveryInput.text(reason, AppText.t('处理依据'), 4000);
     });
     if (taskId === 'candidate') await this.integration.finalizeReviewed(id);
-    else await this.execution.finalize(id, taskId);
+    else if (DeliveryOrderState.task(this.repository.get(id), taskId).attempts.at(-1)?.findings.every((finding) => finding.status !== 'open')) await this.execution.finalize(id, taskId);
     return this.repository.get(id);
     });
   }
@@ -181,13 +197,14 @@ export class DeliveryProject {
     return this.operation(id, async () => {
     const order = this.repository.get(id);
     if (discard) await this.workspaces.discard(order);
-    return this.repository.change(id, (record) => { record.status = 'archived'; });
+    return this.repository.change(id, (record) => { record.status = 'archived'; record.workspacesDiscarded = discard || record.workspacesDiscarded === true; });
     });
   }
 
   public async conversation(id: string, taskId: string, attemptId: string): Promise<{ sessionId: string; events: readonly import('../../../../host/kernel/contracts.ts').SessionEvent[] }> {
     const order = this.repository.get(id);
-    const attempt = DeliveryOrderState.attempt(order, taskId, attemptId);
+    const attempt = [...order.tasks, ...order.plans.flatMap((plan) => plan.tasks)].find((task) => task.id === taskId && task.attempts.some((row) => row.id === attemptId))?.attempts.find((row) => row.id === attemptId);
+    if (attempt === undefined) throw new Error(AppText.t('执行记录不存在'));
     const reader = this.factory().events;
     if (reader === undefined) throw new Error(AppText.t('当前运行时不支持会话读取'));
     return { sessionId: attempt.sessionId, events: (SecretRedactor.redact(await reader(attempt.sessionId)) as readonly import('../../../../host/kernel/contracts.ts').SessionEvent[]).slice(-500) };
@@ -195,7 +212,7 @@ export class DeliveryProject {
 
   public log(id: string, evidenceId: string): string {
     const order = this.repository.get(id);
-    const found = [...order.tasks.flatMap((task) => task.attempts.flatMap((attempt) => attempt.evidence)), ...(order.candidate?.evidence ?? [])].find((item) => item.id === evidenceId);
+    const found = [...[...order.tasks, ...order.plans.flatMap((plan) => plan.tasks)].flatMap((task) => task.attempts.flatMap((attempt) => attempt.evidence)), ...(order.candidate?.evidence ?? []), ...(order.candidateHistory ?? []).flatMap((candidate) => candidate.evidence)].find((item) => item.id === evidenceId);
     if (found === undefined || !/^[a-f0-9-]{36}$/.test(evidenceId)) throw new Error(AppText.t('验证日志不存在'));
     return SecretRedactor.redactText(readFileSync(join(this.repository.directory, 'evidence', evidenceId + '.log'), 'utf8'));
   }

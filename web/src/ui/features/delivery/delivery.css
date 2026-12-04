@@ -9,3 +9,5 @@
 .delivery-output { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; font-size: 12px; }
 .delivery-meta { overflow-wrap: anywhere; opacity: .7; font-size: 12px; }
 @media (max-width: 720px) { .delivery-layout { grid-template-columns: 1fr; } .delivery-orders { flex-direction: row; overflow-x: auto; } .delivery-order-button { min-width: 160px; } }
+
+.delivery-column { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
