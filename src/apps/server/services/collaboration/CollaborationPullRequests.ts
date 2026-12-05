@@ -8,6 +8,7 @@ import { CollaborationRepositories } from './CollaborationRepositories.ts';
 import { CollaborationExecution } from './CollaborationExecution.ts';
 import { CollaborationInput } from './CollaborationInput.ts';
 import { GitHubDeliveryClient } from './GitHubDeliveryClient.ts';
+import { GitHubPushCredential } from './GitHubPushCredential.ts';
 
 export class CollaborationPullRequests {
   private readonly credentials = new Map<string, string>();
@@ -84,7 +85,9 @@ export class CollaborationPullRequests {
       }
       this.access.assert(actor, 'publish', [row.repositoryId]);
       await this.execution.validateCandidate(row.orderId, row.repositoryId);
-      await this.git.run(candidate.workspace, ['-c', 'credential.helper=', 'push', 'https://github.com/' + expected + '.git', row.head + ':refs/heads/' + row.branch], undefined, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic ' + Buffer.from('x-access-token:' + token).toString('base64'), GIT_TRACE: '0', GIT_TRACE_CURL: '0', GIT_CURL_VERBOSE: '0' });
+      const credential = new GitHubPushCredential(token);
+      try { await this.git.run(candidate.workspace, ['-c', 'credential.helper=', 'push', 'https://github.com/' + expected + '.git', row.head + ':refs/heads/' + row.branch], undefined, credential.environment()); }
+      finally { credential.dispose(); }
       this.update(id, (item) => { item.publishedHead = row.head; });
       const existing = await this.github.list(token, path + '/pulls?state=all&head=' + encodeURIComponent(repo.remote!.owner + ':' + row.branch));
       if (existing.length > 1) throw new Error('Multiple PRs use this branch; reconcile before updating');

@@ -12,14 +12,16 @@ npm run verify
 
 退出码：`0`。整链包含：
 
-- `kernel:check`：366 个源文件、51 处内核导入、vendored tarball integrity、原生内核实载和对接面一致。
+- `kernel:check`：367 个源文件、51 处内核导入、vendored tarball integrity、原生内核实载和对接面一致。
 - `docs:check`：27 个 Markdown 文件链接与代码实测计数一致。
 - 五份严格类型检查：后端、Web、Desktop、脚本与测试。
 - `check:exports`：通过。
-- `web:test`：258 个测试文件、1213 项测试全部通过；fast、真实 Git delivery 和真实 Chrome 三组均执行。
+- `web:test`：259 个测试文件、1214 项测试全部通过；fast、真实 Git delivery 和真实 Chrome 三组均执行。
 - `build` / `build:web`：后端与 Vite 生产构建通过。
 - `smoke`：启动令牌、healthz、readyz、工作台 HTML、RPC、原生内核等通过。
 - `desktop:build` / `desktop:test`：桌面构建通过，57 项纯逻辑判据全绿。
+
+最终真实推送验收还补充了 Git 2.29 兼容用例：临时 `GIT_ASKPASS` 从环境读取令牌，令牌不进 argv、不写入帮助脚本，并由真实 GitHub 草稿 PR 链路验证。
 
 构建日志有既存提示：Windows 目标目录存在占用时采用逐文件覆盖回退；Vite 使用已弃用的 `advancedChunks` 选项。两项均未导致失败，本轮不为无关提示扩大改动范围。
 
@@ -45,8 +47,8 @@ npm run desktop:dist
 
 - 安装包：`desktop/release/OmniHarness Setup 0.6.0-alpha.5.exe`
 - 大小：186.8 MB
-- SHA-256：`5ad12d71fa746f9df787475c94a40c3a96c4a2492cdf28d171bd5eb44f1346d5`
-- 载荷：594.8 MB / 32,965 文件；与最终工作树一致，构建时间 `2026-12-05T04:01:26.367Z`。
+- SHA-256：`74f0d5d5a593e092b9b4166a7bf057dffd6061d783c05edf72c174c066b99d67`
+- 载荷：594.8 MB / 32,968 文件；包含Git 2.29真实推送修复，构建时间 `2026-12-05T05:31:18.869Z`。
 - 语言：`en-US`、`zh-CN`；渠道：`latest`。
 
 签名核验为报告模式：应用主程序、内核原生 CLI 和 NSIS 安装包 `NotSigned`；侧车 Node 运行时有效且带时间戳。Windows Alpha 的未签名限制保持不变，SmartScreen 提示按发布说明处理，不要求关闭系统安全保护。

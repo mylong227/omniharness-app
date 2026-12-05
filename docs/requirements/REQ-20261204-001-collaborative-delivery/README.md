@@ -7,7 +7,7 @@
 | 当前文档版本 | v1.3本地协作治理补齐；详规参考v1.1，执行范围参考v1.2 |
 | 文档状态 | v1.3实现记录已归档；真实外部验收仍待执行 |
 | 实施状态 | 多组织、目录权限、签名事件返修和预算完善已接入；不含云端沙箱 |
-| 测试状态 | Node24完整verify通过：258文件/1213项+桌面57项；真实外部账号验收未执行 |
+| 测试状态 | Node24完整verify通过：259文件/1214项+桌面57项；真实GitHub/TLS/安装升级已验收，模型账单待凭据 |
 | 代码核对基线 | f180ef1；v1.3功能分支基于该基线 |
 | 实施责任与排期 | 待确定；本文不承诺未估算工期 |
 
@@ -22,6 +22,7 @@
 | [自行部署](deployment-local-v1.2.md) | 单机/团队工作站、成员入口、TLS反向代理、备份与回退 |
 | [验证收据](evidence/implementation-validation.md) | 环境、原生命令、退出码及未执行验收 |
 | [v1.3验证收据](evidence/validation-local-v1.3.md) | 完整verify、Chrome、桌面冒烟、安装包摘要与签名核验 |
+| [真实环境验收](evidence/external-acceptance-v1.3.md) | 真实GitHub草稿PR、TLS成员入口、Windows安装升级卸载及未执行模型账单 |
 | [App草图](design/local-app-v0.3/README.md) | v0.3深浅主题与10页交互参考，不作为运行证据 |
 | [需求规格](requirements.md) | 79项需求、流程、异常、默认值、验收与兼容约束 |
 | [实现步骤](implementation.md) | 28工作包、依赖、现有代码切入点、产物与验证 |
