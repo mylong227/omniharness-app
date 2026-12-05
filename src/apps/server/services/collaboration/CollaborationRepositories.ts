@@ -18,7 +18,7 @@ export class CollaborationRepositories {
     const target = CollaborationInput.text(input['target'] ?? 'main', 'target branch', 200);
     await this.git.run(path, ['check-ref-format', 'refs/heads/' + target]);
     await this.git.run(path, ['rev-parse', '--verify', 'refs/heads/' + target]);
-    const repository: CollaborationRepository = { id: randomUUID(), projectId: this.projectId, name: CollaborationInput.text(input['name'], 'repository name', 100), path, target, checks: DeliveryInput.checks(input['checks']), active: true };
+    const repository: CollaborationRepository = { id: randomUUID(), projectId: this.projectId, organizationId: this.access.organization().id, name: CollaborationInput.text(input['name'], 'repository name', 100), path, target, checks: DeliveryInput.checks(input['checks']), active: true };
     if (input['remoteOwner'] || input['remoteRepository']) {
       const owner = CollaborationInput.text(input['remoteOwner'], 'GitHub owner', 100);
       const name = CollaborationInput.text(input['remoteRepository'], 'GitHub repository', 100);
@@ -26,7 +26,13 @@ export class CollaborationRepositories {
       repository.remote = { owner, repository: name };
     }
     return this.store.change((state) => {
+      const organization = this.access.organization(state);
+      if (!organization.active) throw new Error('Organization is archived read-only');
       if (state.repositories.some((item) => item.projectId === this.projectId && this.normalize(item.path) === this.normalize(path))) throw new Error('Repository already registered');
+      repository.organizationId = organization.id;
+      state.projectOrganizations[this.projectId] = organization.id;
+      if (!organization.projectIds.includes(this.projectId)) organization.projectIds.push(this.projectId);
+      organization.repositoryIds.push(repository.id);
       state.repositories.push(repository); this.access.audit(state, actor, 'repository.register', repository.id, repository.name); return repository;
     }, version);
   }
@@ -46,13 +52,16 @@ export class CollaborationRepositories {
       else { if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repository)) throw new Error('Invalid GitHub repository'); updated.remote = { owner, repository }; }
     }
     return this.store.change((state) => {
+      const organization = this.access.organization(state);
+      if (!organization.active) throw new Error('Organization is archived read-only');
       if (state.orders.some((order) => ['running', 'paused'].includes(order.status) && order.tasks.some((task) => task.repositoryId === id))) throw new Error('Stop active work before editing repository settings');
       const index = state.repositories.findIndex((repo) => repo.id === id && repo.projectId === this.projectId); if (index < 0) throw new Error('Repository not found');
       state.repositories[index] = updated; this.access.audit(state, actor, 'repository.update', id, 'Existing deliveries retain their frozen checks and target'); return updated;
     }, version);
   }
   public get(id: string, active = true): CollaborationRepository {
-    const item = this.store.read().repositories.find((repo) => repo.id === id && repo.projectId === this.projectId && (!active || repo.active));
+    const organizationId = this.access.organization().id;
+    const item = this.store.read().repositories.find((repo) => repo.id === id && repo.projectId === this.projectId && repo.organizationId === organizationId && (!active || repo.active));
     if (!item) throw new Error('Repository missing or inactive');
     return item;
   }

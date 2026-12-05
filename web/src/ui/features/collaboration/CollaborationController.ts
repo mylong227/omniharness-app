@@ -33,7 +33,7 @@ export class CollaborationController {
     const order = this.order();
     this.requestId = DeliveryId.create();
     const baseStateVersion = String(this.state.snapshot?.data.version ?? 0), baseOrderVersion = String(order?.version ?? 0);
-    const initial: Record<string, string | boolean> = { budget: '10', concurrency: '2', dependencyPolicy: 'manual', repairRounds: '2', repairBudget: '1', repairEnabled: false, role: 'developer', days: '7', target: 'main', currency: this.state.snapshot?.data.settings.currency ?? 'USD', model: this.state.snapshot?.model ?? '', organizationLimit: String((this.state.snapshot?.data.settings.organizationLimitMicros ?? 100000000) / 1000000), projectLimit: String((this.state.snapshot?.data.settings.projectLimitMicros ?? 100000000) / 1000000), inputPrice: '', outputPrice: '', reason: '', id: id ?? '' };
+    const initial: Record<string, string | boolean> = { budget: '10', concurrency: '2', dependencyPolicy: 'manual', repairRounds: '2', repairBudget: '1', repairEnabled: false, repairWebhookChecks: false, repairWebhookReview: false, role: 'developer', days: '7', target: 'main', currency: this.state.snapshot?.data.settings.currency ?? 'USD', strictBudget: this.state.snapshot?.data.settings.strictBudget !== false, model: this.state.snapshot?.model ?? '', organizationLimit: String((this.state.snapshot?.data.settings.organizationLimitMicros ?? 100000000) / 1000000), projectLimit: String((this.state.snapshot?.data.settings.projectLimitMicros ?? 100000000) / 1000000), inputPrice: '', outputPrice: '', priceSource: 'manual', effectiveAt: new Date().toISOString().slice(0, 16), capability: 'bounded', reason: '', id: id ?? '', organizationName: this.state.snapshot?.data.organizations[0]?.name ?? '', newOwnerId: '', confirmed: false, autoRepair: this.state.snapshot?.data.webhooks.find((item) => item.repositoryId === id)?.autoRepair === true, repairChecks: true, repairReview: true, secret: '' };
     if (modal === 'plan' && order) {
       this.patch({ tasks: order.tasks.map((task) => ({ id: task.id, repositoryId: task.repositoryId, title: task.title, prompt: task.prompt, acceptance: task.acceptance.join('\n'), contract: task.contract, budget: task.budgetMicros === undefined ? '' : String(task.budgetMicros / 1000000), dependencies: structuredClone(task.dependencies) })) });
     } else this.patch({ tasks: [] });
@@ -42,6 +42,7 @@ export class CollaborationController {
       if (repo) Object.assign(initial, { name: repo.name, path: repo.path, target: repo.target, checks: repo.checks.map((item) => item.command).join('\n'), remoteOwner: repo.remote?.owner ?? '', remoteRepository: repo.remote?.repository ?? '', active: repo.active });
     }
     if (modal === 'budget' && order) initial['orderBudget'] = String((this.state.snapshot?.data.accounts.find((item) => item.scope === 'order' && item.ownerId === (order.parentId ?? order.id))?.limitMicros ?? 0) / 1000000);
+    if (modal === 'webhook' && id) { const hook = this.state.snapshot?.data.webhooks.find((item) => item.repositoryId === id); Object.assign(initial, { repositoryId: id, autoRepair: hook?.autoRepair === true, repairChecks: hook?.repairSources.includes('checks') !== false, repairReview: hook?.repairSources.includes('review') !== false }); }
     this.patch({ modal, draft: { ...initial, baseStateVersion, baseOrderVersion }, error: null, result: null });
   }
   public closeModal(): void { this.patch({ modal: null, draft: {}, result: null }); }
@@ -84,13 +85,24 @@ export class CollaborationController {
       operation = modal === 'create' ? 'delivery.create' : 'delivery.plan';
       const acceptance = lines(text('acceptance'));
       const referenceIds = this.state.snapshot?.data.repositories.filter((repo) => form['reference:' + repo.id] === true && !this.state.tasks.some((task) => task.repositoryId === repo.id)).map((repo) => repo.id) ?? [];
-      input = { ...(text('jointChecks').trim() ? { jointChecks: lines(text('jointChecks')).map((command, index) => ({ name: 'joint ' + (index + 1), command, timeoutMs: 120000 })) } : {}), requestId: this.requestId, goal: text('goal'), acceptance, readRepositoryIds: referenceIds, readFiles: Object.fromEntries(referenceIds.map((id) => [id, lines(text('reference-files:' + id))])), budgetMicros: money('budget'), concurrency: Number(text('concurrency')), dependencyPolicy: text('dependencyPolicy'), repairEnabled: form['repairEnabled'] === true, repairRounds: Number(text('repairRounds')), repairBudgetMicros: money('repairBudget'), tasks: this.state.tasks.map((task) => ({ ...task, ...(task.budget.trim() ? { budgetMicros: Math.round(Number(task.budget) * 1000000) } : {}), prompt: task.prompt || task.title, acceptance: lines(task.acceptance).length ? lines(task.acceptance) : acceptance })) };
+      input = { ...(text('jointChecks').trim() ? { jointChecks: lines(text('jointChecks')).map((command, index) => ({ name: 'joint ' + (index + 1), command, timeoutMs: 120000 })) } : {}), requestId: this.requestId, goal: text('goal'), acceptance, readRepositoryIds: referenceIds, readFiles: Object.fromEntries(referenceIds.map((id) => [id, lines(text('reference-files:' + id))])), budgetMicros: money('budget'), concurrency: Number(text('concurrency')), dependencyPolicy: text('dependencyPolicy'), repairEnabled: form['repairEnabled'] === true, repairRounds: Number(text('repairRounds')), repairBudgetMicros: money('repairBudget'), repairWebhookChecks: form['repairWebhookChecks'] === true, repairWebhookReview: form['repairWebhookReview'] === true, tasks: this.state.tasks.map((task) => ({ ...task, ...(task.budget.trim() ? { budgetMicros: Math.round(Number(task.budget) * 1000000) } : {}), prompt: task.prompt || task.title, acceptance: lines(task.acceptance).length ? lines(task.acceptance) : acceptance })) };
     } else if (modal === 'budget') {
-      operation = 'budget.configure'; input = { ...(text('orderBudget') ? { orderId: this.order()?.id, orderLimitMicros: money('orderBudget') } : {}), currency: text('currency'), organizationLimitMicros: money('organizationLimit'), projectLimitMicros: money('projectLimit'), reason: text('reason'), ...(text('inputPrice') && text('outputPrice') ? { model: text('model'), inputPrice: money('inputPrice'), outputPrice: money('outputPrice') } : {}) };
+      operation = 'budget.configure'; input = { ...(text('orderBudget') ? { orderId: this.order()?.id, orderLimitMicros: money('orderBudget') } : {}), currency: text('currency'), organizationLimitMicros: money('organizationLimit'), projectLimitMicros: money('projectLimit'), strictBudget: form['strictBudget'] === true, reason: text('reason'), ...(text('inputPrice') && text('outputPrice') ? { model: text('model'), inputPrice: money('inputPrice'), outputPrice: money('outputPrice'), priceSource: text('priceSource'), effectiveAt: new Date(text('effectiveAt')).toISOString(), capability: text('capability') } : {}) };
     } else if (modal === 'invite') {
-      operation = 'member.invite'; input = { name: text('name'), role: text('role'), days: Number(text('days')), repositoryIds: this.state.snapshot?.data.repositories.filter((item) => item.active && form['scope:' + item.id] === true).map((item) => item.id) ?? [] };
+      const repositoryIds = this.state.snapshot?.data.repositories.filter((item) => item.active && form['scope:' + item.id] === true).map((item) => item.id) ?? [];
+      operation = 'member.invite'; input = { name: text('name'), role: text('role'), days: Number(text('days')), repositoryIds, directoryPermissions: repositoryIds.map((repositoryId) => ({ repositoryId, read: lines(text('readPaths:' + repositoryId)), write: lines(text('writePaths:' + repositoryId)) })).filter((item) => item.read.length || item.write.length) };
     } else if (modal === 'github') {
       operation = 'github.connect'; input = { id: text('id'), token: text('token') };
+    } else if (modal === 'webhook') {
+      operation = 'webhook.configure'; input = { repositoryId: text('repositoryId'), secret: text('secret'), autoRepair: form['autoRepair'] === true, enabled: true, repairSources: [...(form['repairChecks'] === true ? ['checks'] : []), ...(form['repairReview'] === true ? ['review'] : [])] };
+    } else if (modal === 'organization-create') {
+      operation = 'organization.create'; input = { name: text('organizationName') };
+    } else if (modal === 'organization-rename') {
+      operation = 'organization.rename'; input = { name: text('organizationName') };
+    } else if (modal === 'organization-transfer') {
+      operation = 'organization.transfer'; input = { newOwnerId: text('newOwnerId') };
+    } else if (modal === 'organization-delete') {
+      operation = 'organization.delete'; input = { confirmed: form['confirmed'] === true };
     } else if (modal === 'repair') {
       operation = 'repair.trigger'; input = { evidence: text('evidence'), authorized: form['authorized'] === true };
     } else if (modal === 'reconcile') {
@@ -112,6 +124,14 @@ export class CollaborationController {
     }
   }
   public async preview(repositoryId: string): Promise<void> { await this.action('pr.preview', { repositoryId }); if (!this.state.error) this.patch({ modal: 'publish', draft: {} }); }
+  public async estimate(): Promise<void> {
+    const generation = this.generation, form = this.state.draft, text = (key: string): string => typeof form[key] === 'string' ? String(form[key]) : '';
+    const inputTokens = Math.max(256, Math.ceil((text('goal').length + this.state.tasks.reduce((sum, task) => sum + task.prompt.length + task.acceptance.length, 0)) / 3));
+    try {
+      const reply = await this.call('budget.estimate', { model: text('model') || this.state.snapshot?.model, inputTokens, outputTokens: Math.max(512, this.state.tasks.length * 2048), calls: Math.max(1, this.state.tasks.length * 3), repairMicros: Math.ceil(Number(text('repairBudget') || 0) * 1000000) }, this.state.snapshot?.repo);
+      if (this.current(generation)) this.patch({ result: reply.result ?? null, error: null });
+    } catch (error) { if (this.current(generation)) this.patch({ error: this.message(error) }); }
+  }
   public export(): void {
     if (!this.state.snapshot) return;
     const url = URL.createObjectURL(new Blob([JSON.stringify(this.state.snapshot, null, 2)], { type: 'application/json' }));

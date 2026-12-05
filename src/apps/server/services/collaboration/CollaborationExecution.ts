@@ -66,7 +66,7 @@ export class CollaborationExecution {
   public async accept(actor: string, id: string, snapshot: string): Promise<void> {
     const order = this.order(id); this.access.assert(actor, 'approve', [...order.tasks.map((item) => item.repositoryId), ...order.readRepositoryIds]);
     const settings = this.store.read().settings;
-    if (settings.team.enabled && settings.authorCannotApprove && actor === order.createdBy) throw new Error('Author cannot approve their own delivery');
+    if (settings.team.enabled && this.access.authorCannotApprove() && actor === order.createdBy) throw new Error('Author cannot approve their own delivery');
     if (this.active.has(id) || order.status !== 'awaiting_acceptance' || this.snapshot(order) !== snapshot || !order.candidates.length) throw new Error('Candidate changed or is not ready for acceptance');
     this.assertJoint(order);
     for (const candidate of order.candidates) {
@@ -232,6 +232,8 @@ export class CollaborationExecution {
     const work = child.tasks[0]!, artifact = work.attempts.at(-1)?.artifact;
     if (!artifact || work.status !== 'ready' || !work.workspace || !work.branch) throw new Error(work.reason ?? child.error ?? work.attempts.at(-1)?.error ?? 'Task verification failed');
     const workspace = work.workspace, branch = work.branch;
+    const changedPaths = await this.git.run(workspace, ['diff', '--name-only', artifact + '^', artifact]);
+    this.access.assertPaths(actor, task.repositoryId, changedPaths.split('\n').filter(Boolean), true);
     this.update(id, (row) => { const item = row.tasks.find((entry) => entry.id === taskId)!; item.status = 'ready'; item.workspace = workspace; item.branch = branch; item.commit = artifact; delete item.error; });
   }
   private async unit(actor: string, id: string, task: CollaborationTask): Promise<DeliveryProject> {

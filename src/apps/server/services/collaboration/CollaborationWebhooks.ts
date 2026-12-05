@@ -1,0 +1,124 @@
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { CollaborationWebhook } from '../../../../types/delivery/CollaborationWebhook.ts';
+import type { CollaborationPullRequest } from '../../../../types/delivery/CollaborationPullRequest.ts';
+import type { CollaborationWebhookResult } from '../../../../types/delivery/CollaborationWebhookResult.ts';
+import { CollaborationStore } from './CollaborationStore.ts';
+import { CollaborationAccess } from './CollaborationAccess.ts';
+import { CollaborationRepositories } from './CollaborationRepositories.ts';
+import { CollaborationExecution } from './CollaborationExecution.ts';
+import { CollaborationRepairs } from './CollaborationRepairs.ts';
+import { CollaborationInput } from './CollaborationInput.ts';
+
+/** Signed GitHub events are evidence, not authority. The original delivery grants each repair source. */
+export class CollaborationWebhooks {
+  private readonly secrets = new Map<string, string>();
+  private readonly pending = new Set<Promise<void>>();
+  public constructor(private readonly store: CollaborationStore, private readonly access: CollaborationAccess, private readonly repositories: CollaborationRepositories, private readonly execution: CollaborationExecution, private readonly repairs: CollaborationRepairs) {}
+  public configure(actor: string, input: Record<string, unknown>, version: number): CollaborationWebhook {
+    this.access.assert(actor, 'webhooks');
+    const repositoryId = CollaborationInput.text(input['repositoryId'], 'webhook repository', 100), repository = this.repositories.get(repositoryId);
+    if (!repository.remote) throw new Error('Configure the GitHub repository before enabling webhook repair');
+    const secret = CollaborationInput.text(input['secret'], 'webhook secret', 200);
+    if (secret.length < 32) throw new Error('Webhook secret must contain at least 32 characters');
+    const rawSources = input['repairSources'] === undefined ? ['checks', 'review'] : CollaborationInput.strings(input['repairSources'], 'webhook repair sources', 2);
+    if (rawSources.some((source) => !['checks', 'review'].includes(source))) throw new Error('Invalid webhook repair source');
+    const repairSources = [...new Set(rawSources)] as CollaborationWebhook['repairSources'];
+    const tokenHash = createHash('sha256').update(secret).digest('hex');
+    return this.store.change((state) => {
+      const current = state.webhooks.find((item) => item.repositoryId === repositoryId);
+      const row: CollaborationWebhook = current ?? { id: randomUUID(), repositoryId, actorId: actor, secretHash: tokenHash, enabled: true, autoRepair: input['autoRepair'] === true, repairSources, createdAt: new Date().toISOString() };
+      row.actorId = actor; row.secretHash = tokenHash; row.enabled = input['enabled'] !== false; row.autoRepair = input['autoRepair'] === true; row.repairSources = repairSources;
+      if (!current) state.webhooks.push(row);
+      this.secrets.set(row.id, secret);
+      this.access.audit(state, actor, 'webhook.configure', repositoryId, JSON.stringify({ enabled: row.enabled, autoRepair: row.autoRepair, repairSources: row.repairSources }));
+      return { ...structuredClone(row), secretHash: '' };
+    }, version);
+  }
+  public disable(actor: string, repositoryId: string, version: number): void {
+    this.access.assert(actor, 'webhooks', [repositoryId]);
+    this.store.change((state) => {
+      const row = state.webhooks.find((item) => item.repositoryId === repositoryId);
+      if (row) row.enabled = false;
+      this.secrets.delete(row?.id ?? '');
+      this.access.audit(state, actor, 'webhook.disable', repositoryId, 'signed event intake disabled');
+    }, version);
+  }
+  public async receive(event: string, deliveryId: string, signature: string, body: Buffer): Promise<CollaborationWebhookResult> {
+    if (body.length === 0 || body.length > 1_000_000) throw new Error('Webhook body is empty or too large');
+    const normalizedEvent = CollaborationInput.text(event, 'webhook event', 100), delivery = CollaborationInput.text(deliveryId, 'webhook delivery id', 200), sig = CollaborationInput.text(signature, 'webhook signature', 200);
+    const payload = CollaborationInput.record(JSON.parse(body.toString('utf8')) as unknown);
+    const repository = CollaborationInput.record(payload['repository']), fullName = CollaborationInput.text(repository['full_name'], 'webhook repository', 200);
+    const state = this.store.read();
+    const config = state.webhooks.find((item) => {
+      if (!item.enabled) return false;
+      const repo = state.repositories.find((candidate) => candidate.id === item.repositoryId);
+      return repo?.remote?.owner + '/' + repo?.remote?.repository === fullName;
+    });
+    if (!config) throw new Error('Webhook repository is not configured');
+    const secret = this.secrets.get(config.id); if (!secret) throw new Error('Reconnect the webhook secret for this host session');
+    const expected = 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
+    if (sig.length !== expected.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) throw new Error('Webhook signature rejected');
+    this.access.assert(config.actorId, 'webhooks', [config.repositoryId]);
+    const duplicate = state.operations.find((item) => item.key === 'webhook:' + delivery);
+    if (duplicate) return { accepted: true, duplicate: true, repairQueued: false, result: duplicate.result };
+    const interpretation = this.interpret(normalizedEvent, payload, config.repositoryId);
+    if (!interpretation.row) throw new Error('Webhook event does not match a tracked pull request');
+    if (interpretation.stale) {
+      this.store.change((state) => { this.access.audit(state, config.actorId, 'webhook.stale', delivery, interpretation.result); state.operations.push({ key: 'webhook:' + delivery, result: 'stale' }); });
+      return { accepted: true, duplicate: false, repairQueued: false, result: 'stale' };
+    }
+    const repairSource = interpretation.checks === 'failed' ? 'webhook-checks' : interpretation.review === 'changes_requested' ? 'webhook-review' : null;
+    const root = this.execution.order(interpretation.row.rootOrderId);
+    const authorized = config.autoRepair && Boolean(repairSource) && root.repair.enabled && repairSource !== null && root.repair.sources.includes(repairSource);
+    this.store.change((state) => {
+      const row = state.pullRequests.find((item) => item.id === interpretation.row!.id)!;
+      if (interpretation.checks !== undefined) row.checks = interpretation.checks;
+      if (interpretation.review !== undefined) row.review = interpretation.review;
+      if (interpretation.pullStatus !== undefined) row.status = interpretation.pullStatus;
+      row.syncedAt = new Date().toISOString();
+      const record = state.webhooks.find((item) => item.id === config.id)!;
+      record.lastDeliveryId = delivery; record.lastDeliveryAt = new Date().toISOString(); record.lastResult = authorized ? 'repair queued' : 'tracked only';
+      state.operations.push({ key: 'webhook:' + delivery, result: authorized ? 'repair queued' : 'tracked' });
+      this.access.audit(state, config.actorId, 'webhook.receive', interpretation.row!.id, normalizedEvent + ' ' + delivery);
+    });
+    if (authorized && repairSource) this.queueRepair(config, interpretation.row, interpretation.evidence, repairSource, delivery);
+    return { accepted: true, duplicate: false, repairQueued: authorized, result: authorized ? 'repair queued' : 'tracked' };
+  }
+  public async close(): Promise<void> { await Promise.allSettled(this.pending); this.secrets.clear(); }
+  private queueRepair(config: CollaborationWebhook, row: CollaborationPullRequest, evidence: string, source: 'webhook-checks' | 'webhook-review', deliveryId: string): void {
+    const work = Promise.resolve().then(async () => {
+      try {
+        const child = await this.repairs.trigger(config.actorId, row.orderId, evidence, true, source);
+        this.store.change((state) => { const record = state.webhooks.find((item) => item.id === config.id); if (record) record.lastResult = 'repair ' + child.id; this.access.audit(state, config.actorId, 'webhook.repair', child.id, deliveryId); });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.store.change((state) => { const record = state.webhooks.find((item) => item.id === config.id); if (record) record.lastResult = 'repair failed'; this.access.audit(state, config.actorId, 'webhook.repair_failed', row.id, message); });
+      }
+    }).finally(() => { this.pending.delete(work); });
+    this.pending.add(work);
+  }
+  private interpret(event: string, payload: Record<string, unknown>, repositoryId: string): { row?: CollaborationPullRequest; stale: boolean; checks?: CollaborationPullRequest['checks']; review?: CollaborationPullRequest['review']; pullStatus?: CollaborationPullRequest['status']; evidence: string; result: string } {
+    const pull = this.optionalRecord(payload['pull_request']), checkRun = this.optionalRecord(payload['check_run']), checkSuite = this.optionalRecord(payload['check_suite']), workflow = this.optionalRecord(payload['workflow_run']), review = this.optionalRecord(payload['review']);
+    const requests = [checkRun?.['pull_requests'], checkSuite?.['pull_requests'], workflow?.['pull_requests']].find((value) => Array.isArray(value) && value.length > 0) as unknown[] | undefined;
+    const first = requests ? this.optionalRecord(requests[0]) : undefined;
+    const number = Number(pull?.['number'] ?? first?.['number']);
+    const sha = String(this.optionalRecord(pull?.['head'])?.['sha'] || checkRun?.['head_sha'] || checkSuite?.['head_sha'] || workflow?.['head_sha'] || review?.['commit_id'] || '');
+    if (!Number.isSafeInteger(number) || number <= 0 || !sha) return { stale: true, evidence: '', result: 'unsupported event shape' };
+    const row = this.store.read().pullRequests.find((item) => item.repositoryId === repositoryId && item.number === number);
+    if (!row) return { stale: true, evidence: '', result: 'untracked pull request' };
+    const evidence = JSON.stringify({ event, deliveryRepository: repositoryId, number, sha, status: payload['action'] ?? checkRun?.['conclusion'] ?? checkSuite?.['conclusion'] ?? workflow?.['conclusion'] ?? review?.['state'], title: pull?.['title'] ?? checkRun?.['name'] ?? workflow?.['name'] ?? '' }).slice(0, 12000);
+    if (sha !== row.head && sha !== row.publishedHead) return { row, stale: true, evidence, result: 'stale commit' };
+    const checks = this.checks(event, checkRun ?? checkSuite ?? workflow);
+    const reviewState = review?.['state'] === 'APPROVED' ? 'pending' : review?.['state'] === 'CHANGES_REQUESTED' ? 'changes_requested' : undefined;
+    const pullStatus = event === 'pull_request' ? pull?.['merged'] === true ? 'merged' : payload['action'] === 'closed' ? 'closed' : 'open' : undefined;
+    return { row, stale: false, ...(checks === undefined ? {} : { checks }), ...(reviewState === undefined ? {} : { review: reviewState }), ...(pullStatus === undefined ? {} : { pullStatus }), evidence, result: 'tracked' };
+  }
+  private checks(event: string, source: Record<string, unknown> | undefined): CollaborationPullRequest['checks'] | undefined {
+    if (!['check_run', 'check_suite', 'workflow_run'].includes(event) || !source) return undefined;
+    const conclusion = String(source['conclusion'] ?? ''), status = String(source['status'] ?? '');
+    if (['success', 'neutral', 'skipped'].includes(conclusion)) return 'pending';
+    if (['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure'].includes(conclusion)) return 'failed';
+    return status === 'completed' ? 'unknown' : 'pending';
+  }
+  private optionalRecord(value: unknown): Record<string, unknown> | undefined { return value === null || typeof value !== 'object' || Array.isArray(value) ? undefined : value as Record<string, unknown>; }
+}

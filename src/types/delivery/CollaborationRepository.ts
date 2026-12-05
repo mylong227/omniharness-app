@@ -4,6 +4,7 @@ import type { DeliveryCheck } from './DeliveryCheck.ts';
 export interface CollaborationRepository {
   id: string;
   projectId: string;
+  organizationId: string;
   name: string;
   path: string;
   target: string;

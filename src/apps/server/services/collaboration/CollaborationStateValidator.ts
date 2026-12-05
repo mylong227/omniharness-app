@@ -1,47 +1,71 @@
 import type { CollaborationState } from '../../../../types/delivery/CollaborationState.ts';
+import type { CollaborationMember } from '../../../../types/delivery/CollaborationMember.ts';
+import type { CollaborationMembership } from '../../../../types/delivery/CollaborationMembership.ts';
 import { CollaborationInput } from './CollaborationInput.ts';
+import { CollaborationOrganizations } from './CollaborationOrganizations.ts';
+import { CollaborationPathPolicy } from './CollaborationPathPolicy.ts';
 
-/** Fail closed on damaged or future data, before any accounting or permission decision. */
+/** Fail closed on damaged or future data, while migrating schema 2 without losing receipts. */
 export class CollaborationStateValidator {
   public static validate(value: unknown): CollaborationState {
-    const parsed = CollaborationInput.record(value);
-    if (parsed['schema'] !== 2) throw new Error('Unsupported collaboration state schema');
-    CollaborationInput.integer(parsed['version'], 'state version', 1);
-    for (const key of ['repositories', 'orders', 'members', 'accounts', 'charges', 'pullRequests', 'audit', 'operations']) {
-      if (!Array.isArray(parsed[key])) throw new Error('Malformed collaboration state: ' + key);
+    const parsed = CollaborationInput.record(value), schema = Number(parsed['schema']);
+    if (schema !== 2 && schema !== 3) throw new Error('Unsupported collaboration state schema');
+    const state = schema === 2 ? this.migrate(parsed) : parsed as unknown as CollaborationState;
+    this.validateVersionThree(state);
+    return state;
+  }
+  private static migrate(parsed: Record<string, unknown>): CollaborationState {
+    const state = structuredClone(parsed) as unknown as CollaborationState;
+    const now = new Date().toISOString();
+    const owner = state.members.find((item) => item.role === 'owner' && item.active) ?? state.members[0];
+    if (!owner) throw new Error('Organization requires an owner');
+    const organizationId = 'default-organization';
+    const projectIds = [...new Set(state.repositories.map((item) => item.projectId))];
+    const prices = state.settings.prices.map((price) => ({ ...price, source: 'legacy-manual', effectiveAt: '1970-01-01T00:00:00.000Z', currency: state.settings.currency, capability: 'bounded' as const }));
+    state.organizations = [{ id: organizationId, name: '默认组织', ownerId: owner.id, active: true, createdAt: now, projectIds, repositoryIds: state.repositories.map((item) => item.id), settings: { currency: state.settings.currency, timeZone: state.settings.timeZone, authorCannotApprove: state.settings.authorCannotApprove, strictBudget: true, organizationLimitMicros: state.settings.organizationLimitMicros, projectLimitMicros: state.settings.projectLimitMicros, projectLimits: state.settings.projectLimits, prices } }];
+    state.projectOrganizations = Object.fromEntries(projectIds.map((id) => [id, organizationId]));
+    state.webhooks = [];
+    state.settings.strictBudget = true;
+    state.settings.prices = prices;
+    for (const member of state.members) member.memberships = [{ organizationId, role: member.role, repositoryIds: member.repositoryIds, directories: [] }];
+    for (const repository of state.repositories) repository.organizationId = organizationId;
+    for (const order of state.orders) { order.organizationId = organizationId; order.repair.sources = []; }
+    for (const account of state.accounts) account.organizationId = organizationId;
+    for (const charge of state.charges) { charge.revisions = []; charge.price.source = 'legacy-manual'; charge.price.effectiveAt = '1970-01-01T00:00:00.000Z'; charge.price.currency = state.settings.currency; charge.price.capability = 'bounded'; }
+    state.schema = 3;
+    return state;
+  }
+  private static validateVersionThree(state: CollaborationState): void {
+    if (state.schema !== 3) throw new Error('Unsupported collaboration state schema');
+    CollaborationInput.integer(state.version, 'state version', 1);
+    for (const key of ['organizations', 'repositories', 'orders', 'members', 'accounts', 'charges', 'pullRequests', 'audit', 'operations', 'webhooks'] as const) {
+      if (!Array.isArray(state[key])) throw new Error('Malformed collaboration state: ' + key);
     }
-    const state = parsed as unknown as CollaborationState;
-    const settings = CollaborationInput.record(state.settings);
-    if (!/^[A-Z]{3}$/.test(CollaborationInput.text(settings['currency'], 'currency', 3))) throw new Error('Malformed currency');
-    new Intl.DateTimeFormat('en', { timeZone: CollaborationInput.text(settings['timeZone'], 'time zone') }).format();
-    for (const key of ['organizationLimitMicros', 'projectLimitMicros']) CollaborationInput.integer(settings[key], key, 1);
-    for (const amount of Object.values(CollaborationInput.record(settings['projectLimits']))) CollaborationInput.integer(amount, 'project limit', 1);
-    if (!Array.isArray(settings['prices']) || typeof settings['authorCannotApprove'] !== 'boolean') throw new Error('Malformed price settings');
-    for (const price of state.settings.prices) {
-      CollaborationInput.text(price.model, 'price model');
-      for (const amount of [price.input, price.output]) CollaborationInput.integer(amount, 'price');
-      CollaborationInput.integer(price.version, 'price version', 1);
-    }
-    const team = CollaborationInput.record(settings['team']);
-    if (typeof team['enabled'] !== 'boolean' || team['host'] !== '127.0.0.1') throw new Error('Malformed team listener');
-    CollaborationInput.integer(team['port'], 'team port', 0, 65535);
-    for (const rows of [state.repositories, state.orders, state.members, state.accounts, state.charges, state.pullRequests, state.audit]) {
+    if (!state.projectOrganizations || typeof state.projectOrganizations !== 'object' || Array.isArray(state.projectOrganizations)) throw new Error('Malformed project organizations');
+    for (const rows of [state.organizations, state.repositories, state.orders, state.members, state.accounts, state.charges, state.pullRequests, state.audit, state.webhooks]) {
       const ids = rows.map((row) => CollaborationInput.text(row.id, 'record id'));
       if (new Set(ids).size !== ids.length) throw new Error('Duplicate persisted record id');
     }
-    for (const repo of state.repositories) {
-      CollaborationInput.text(repo.path, 'repository path'); CollaborationInput.text(repo.projectId, 'repository project');
-      CollaborationInput.text(repo.target, 'target'); CollaborationInput.text(repo.name, 'repository name');
-      if (typeof repo.active !== 'boolean' || !Array.isArray(repo.checks)) throw new Error('Malformed repository');
+    for (const organization of state.organizations) this.organization(organization);
+    for (const [projectId, organizationId] of Object.entries(state.projectOrganizations)) {
+      CollaborationInput.text(projectId, 'project id');
+      const organization = state.organizations.find((item) => item.id === organizationId);
+      if (!organization || !organization.projectIds.includes(projectId)) throw new Error('Project organization mapping is inconsistent');
     }
-    for (const member of state.members) {
-      this.choice(member.role, ['owner', 'admin', 'developer', 'reviewer', 'observer', 'budget'], 'role');
-      if (typeof member.active !== 'boolean' || !Array.isArray(member.repositoryIds) || !member.repositoryIds.every((id) => typeof id === 'string') || typeof member.tokenHash !== 'string' || (member.tokenHash !== '' && !/^[a-f0-9]{64}$/.test(member.tokenHash))) throw new Error('Malformed member');
-      if (member.expiresAt !== undefined && !Number.isFinite(Date.parse(member.expiresAt))) throw new Error('Malformed member expiry');
+    for (const repository of state.repositories) {
+      CollaborationInput.text(repository.path, 'repository path'); CollaborationInput.text(repository.projectId, 'repository project'); CollaborationInput.text(repository.target, 'target'); CollaborationInput.text(repository.name, 'repository name');
+      if (!state.organizations.some((item) => item.id === repository.organizationId && item.repositoryIds.includes(repository.id))) throw new Error('Repository organization mapping is inconsistent');
+      if (typeof repository.active !== 'boolean' || !Array.isArray(repository.checks)) throw new Error('Malformed repository');
     }
-    if (!state.members.some((member) => member.role === 'owner' && member.active)) throw new Error('Organization requires an owner');
+    for (const member of state.members) this.member(member, state);
+    for (const organization of state.organizations) {
+      const owner = state.members.find((item) => item.id === organization.ownerId && item.active);
+      if (!owner || CollaborationOrganizations.membership(owner, organization.id)?.role !== 'owner') throw new Error('Organization requires an active owner');
+    }
+    const settings = this.settings(state.settings);
     for (const account of state.accounts) {
       this.choice(account.scope, ['organization', 'project', 'order', 'task'], 'account scope');
+      if (!state.organizations.some((item) => item.id === account.organizationId)) throw new Error('Malformed account organization');
       for (const amount of [account.limitMicros, account.spentMicros, account.reservedMicros]) CollaborationInput.integer(amount, 'account amount');
     }
     for (const charge of state.charges) {
@@ -50,6 +74,10 @@ export class CollaborationStateValidator {
       if (charge.actualMicros !== undefined) CollaborationInput.integer(charge.actualMicros, 'actual charge');
       if (!Array.isArray(charge.accountIds) || ![3, 4].includes(charge.accountIds.length) || new Set(charge.accountIds).size !== charge.accountIds.length || charge.accountIds.some((id) => !state.accounts.some((item) => item.id === id))) throw new Error('Malformed charge accounts');
       for (const amount of [charge.price.input, charge.price.output, charge.price.version]) CollaborationInput.integer(amount, 'charge price');
+      this.choice(charge.price.capability, ['bounded', 'unknown'], 'charge price capability');
+      CollaborationInput.text(charge.price.source, 'charge price source'); this.date(charge.price.effectiveAt, 'charge price effective time'); if (!/^[A-Z]{3}$/.test(charge.price.currency)) throw new Error('Malformed charge currency');
+      if (!Array.isArray(charge.revisions)) throw new Error('Malformed charge revisions');
+      for (const revision of charge.revisions) { this.date(revision.time, 'charge revision time'); CollaborationInput.text(revision.actorId, 'charge revision actor'); for (const amount of [revision.amountMicros, revision.differenceMicros]) CollaborationInput.integer(amount, 'charge revision', Number.MIN_SAFE_INTEGER); CollaborationInput.text(revision.receipt, 'charge revision receipt', 1000); }
     }
     for (const account of state.accounts) {
       const charges = state.charges.filter((item) => item.accountIds.includes(account.id));
@@ -59,20 +87,66 @@ export class CollaborationStateValidator {
     }
     for (const order of state.orders) {
       CollaborationInput.text(order.projectId, 'delivery project'); CollaborationInput.integer(order.version, 'delivery version', 1);
+      if (!state.organizations.some((item) => item.id === order.organizationId && item.projectIds.includes(order.projectId))) throw new Error('Malformed delivery organization');
       this.choice(order.status, ['draft', 'running', 'paused', 'needs_attention', 'awaiting_acceptance', 'accepted', 'archived'], 'delivery status');
       if (!Array.isArray(order.tasks) || order.tasks.length < 1 || order.tasks.length > 5 || !Array.isArray(order.candidates) || !Array.isArray(order.candidateHistory) || !Array.isArray(order.approvals) || !Array.isArray(order.readRepositoryIds) || !Array.isArray(order.acceptance)) throw new Error('Malformed delivery');
       for (const key of ['references', 'repositories', 'baseCandidates', 'taskHistory', 'diagnoses', 'jointChecks', 'jointEvidence'] as const) if (!Array.isArray(order[key])) throw new Error('Malformed delivery ' + key);
       CollaborationInput.integer(order.concurrency, 'concurrency', 1, 3);
-      for (const task of order.tasks) {
-        this.choice(task.status, ['pending', 'running', 'ready', 'failed', 'blocked', 'canceled', 'interrupted'], 'task status');
-        if (!Array.isArray(task.dependencies) || !Array.isArray(task.acceptance)) throw new Error('Malformed task');
-        CollaborationInput.record(task.consumed);
-      }
+      for (const task of order.tasks) { this.choice(task.status, ['pending', 'running', 'ready', 'failed', 'blocked', 'canceled', 'interrupted'], 'task status'); if (!Array.isArray(task.dependencies) || !Array.isArray(task.acceptance)) throw new Error('Malformed task'); CollaborationInput.record(task.consumed); }
       const repair = CollaborationInput.record(order.repair);
-      if (typeof repair['enabled'] !== 'boolean') throw new Error('Malformed repair policy');
+      if (typeof repair['enabled'] !== 'boolean' || !Array.isArray(repair['sources'])) throw new Error('Malformed repair policy');
+      for (const source of repair['sources']) this.choice(source, ['webhook-checks', 'webhook-review'], 'repair source');
       for (const key of ['rounds', 'maxRounds', 'budgetMicros', 'spentMicros', 'repeated']) CollaborationInput.integer(repair[key], key);
     }
-    return state;
+    for (const webhook of state.webhooks) {
+      if (!state.repositories.some((item) => item.id === webhook.repositoryId)) throw new Error('Malformed webhook repository');
+      if (!state.members.some((item) => item.id === webhook.actorId)) throw new Error('Malformed webhook actor');
+      if (!/^[a-f0-9]{64}$/.test(webhook.secretHash) || typeof webhook.enabled !== 'boolean' || typeof webhook.autoRepair !== 'boolean' || !Array.isArray(webhook.repairSources)) throw new Error('Malformed webhook');
+      for (const source of webhook.repairSources) this.choice(source, ['checks', 'review'], 'webhook source');
+      this.date(webhook.createdAt, 'webhook time'); if (webhook.lastDeliveryAt !== undefined) this.date(webhook.lastDeliveryAt, 'webhook delivery time');
+    }
+    const team = CollaborationInput.record(settings['team']);
+    if (typeof team['enabled'] !== 'boolean' || team['host'] !== '127.0.0.1') throw new Error('Malformed team listener');
+    CollaborationInput.integer(team['port'], 'team port', 0, 65535);
   }
+  private static organization(organization: CollaborationState['organizations'][number]): void {
+    CollaborationInput.text(organization.id, 'organization id'); CollaborationInput.text(organization.name, 'organization name'); CollaborationInput.text(organization.ownerId, 'organization owner');
+    if (typeof organization.active !== 'boolean' || !Array.isArray(organization.projectIds) || !Array.isArray(organization.repositoryIds)) throw new Error('Malformed organization');
+    this.date(organization.createdAt, 'organization time');
+    this.settings(organization.settings);
+  }
+  private static settings(settings: unknown): Record<string, unknown> {
+    const value = CollaborationInput.record(settings);
+    if (!/^[A-Z]{3}$/.test(CollaborationInput.text(value['currency'], 'currency', 3))) throw new Error('Malformed currency');
+    new Intl.DateTimeFormat('en', { timeZone: CollaborationInput.text(value['timeZone'], 'time zone') }).format();
+    for (const key of ['organizationLimitMicros', 'projectLimitMicros']) CollaborationInput.integer(value[key], key, 1);
+    for (const amount of Object.values(CollaborationInput.record(value['projectLimits']))) CollaborationInput.integer(amount, 'project limit', 1);
+    if (!Array.isArray(value['prices']) || typeof value['authorCannotApprove'] !== 'boolean' || typeof value['strictBudget'] !== 'boolean') throw new Error('Malformed price settings');
+    const versions = new Set<string>();
+    for (const price of value['prices']) {
+      CollaborationInput.text(price.model, 'price model'); for (const amount of [price.input, price.output]) CollaborationInput.integer(amount, 'price'); CollaborationInput.integer(price.version, 'price version', 1);
+      CollaborationInput.text(price.source, 'price source', 200); this.date(price.effectiveAt, 'price effective time'); if (!/^[A-Z]{3}$/.test(price.currency)) throw new Error('Malformed price currency'); this.choice(price.capability, ['bounded', 'unknown'], 'price capability');
+      const key = price.model + ':' + price.version; if (versions.has(key)) throw new Error('Duplicate price version'); versions.add(key);
+    }
+    return value;
+  }
+  private static member(member: CollaborationMember, state: CollaborationState): void {
+    this.choice(member.role, ['owner', 'admin', 'developer', 'reviewer', 'observer', 'budget'], 'role');
+    if (typeof member.active !== 'boolean' || !Array.isArray(member.repositoryIds) || !member.repositoryIds.every((id) => typeof id === 'string') || typeof member.tokenHash !== 'string' || (member.tokenHash !== '' && !/^[a-f0-9]{64}$/.test(member.tokenHash)) || !Array.isArray(member.memberships)) throw new Error('Malformed member');
+    if (member.expiresAt !== undefined) this.date(member.expiresAt, 'member expiry');
+    for (const membership of member.memberships) this.membership(membership, state);
+    if (member.active && !member.memberships.length) throw new Error('Active member has no organization');
+  }
+  private static membership(membership: CollaborationMembership, state: CollaborationState): void {
+    if (!state.organizations.some((item) => item.id === membership.organizationId)) throw new Error('Malformed membership organization');
+    this.choice(membership.role, ['owner', 'admin', 'developer', 'reviewer', 'observer', 'budget'], 'membership role');
+    if (!Array.isArray(membership.repositoryIds) || !Array.isArray(membership.directories)) throw new Error('Malformed membership');
+    for (const repositoryId of membership.repositoryIds) if (!state.repositories.some((item) => item.id === repositoryId && item.organizationId === membership.organizationId)) throw new Error('Membership repository is outside organization');
+    for (const directory of membership.directories) {
+      if (!membership.repositoryIds.includes(directory.repositoryId) || !Array.isArray(directory.read) || !Array.isArray(directory.write)) throw new Error('Malformed directory permission');
+      for (const path of [...directory.read, ...directory.write]) CollaborationPathPolicy.normalize(path, 'directory permission');
+    }
+  }
+  private static date(value: string, label: string): void { if (!Number.isFinite(Date.parse(value))) throw new Error('Malformed ' + label); }
   private static choice(value: unknown, choices: string[], name: string): void { if (typeof value !== 'string' || !choices.includes(value)) throw new Error('Malformed ' + name); }
 }

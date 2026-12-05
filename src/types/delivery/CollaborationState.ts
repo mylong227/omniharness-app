@@ -4,11 +4,17 @@ import type { CollaborationMember } from './CollaborationMember.ts';
 import type { CollaborationAccount } from './CollaborationAccount.ts';
 import type { CollaborationCharge } from './CollaborationCharge.ts';
 import type { CollaborationPullRequest } from './CollaborationPullRequest.ts';
+import type { CollaborationOrganization } from './CollaborationOrganization.ts';
+import type { CollaborationPrice } from './CollaborationPrice.ts';
+import type { CollaborationWebhook } from './CollaborationWebhook.ts';
 
 /** Versioned new-mode state; the existing schema-1 delivery files remain untouched. */
 export interface CollaborationState {
-  schema: 2;
+  schema: 3;
   version: number;
+  organizations: CollaborationOrganization[];
+  projectOrganizations: Record<string, string>;
+  webhooks: CollaborationWebhook[];
   repositories: CollaborationRepository[];
   orders: CollaborationOrder[];
   members: CollaborationMember[];
@@ -24,7 +30,8 @@ export interface CollaborationState {
     organizationLimitMicros: number;
     projectLimitMicros: number;
     projectLimits: Record<string, number>;
-    prices: { model: string; input: number; output: number; version: number }[];
+    prices: CollaborationPrice[];
+    strictBudget: boolean;
     team: { enabled: boolean; host: string; port: number };
   };
 }

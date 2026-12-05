@@ -1,12 +1,17 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { CollaborationOrganization } from '../../../../types/delivery/CollaborationOrganization.ts';
+import type { CollaborationDirectoryPermission } from '../../../../types/delivery/CollaborationDirectoryPermission.ts';
+import type { CollaborationMembership } from '../../../../types/delivery/CollaborationMembership.ts';
 import type { CollaborationState } from '../../../../types/delivery/CollaborationState.ts';
 import type { CollaborationMember } from '../../../../types/delivery/CollaborationMember.ts';
 import { CollaborationStore } from './CollaborationStore.ts';
 import { CollaborationInput } from './CollaborationInput.ts';
+import { CollaborationOrganizations } from './CollaborationOrganizations.ts';
+import { CollaborationPathPolicy } from './CollaborationPathPolicy.ts';
 
 /** Member identities belong to the collaboration gateway, not the legacy serve token. */
 export class CollaborationAccess {
-  public constructor(private readonly store: CollaborationStore) {}
+  public constructor(private readonly store: CollaborationStore, private readonly projectId?: string) {}
   public authenticate(token: string): string {
     if (token.length < 32 || token.length > 256) throw new Error('Member authentication required');
     const hash = this.digest(token);
@@ -15,45 +20,96 @@ export class CollaborationAccess {
     this.assert(member.id, 'read');
     return member.id;
   }
+  public organization(state = this.store.read()): CollaborationOrganization { return CollaborationOrganizations.resolve(state, this.projectId); }
   public assert(actor: string, action: string, repositoryIds: readonly string[] = []): CollaborationMember {
-    const member = this.store.read().members.find((item) => item.id === actor && item.active);
+    const state = this.store.read(), organization = this.organization(state);
+    const member = state.members.find((item) => item.id === actor && item.active);
     if (member === undefined || (member.expiresAt !== undefined && Date.parse(member.expiresAt) <= Date.now())) throw new Error('Member permission revoked or expired');
-    const actions = this.granted(member.role);
+    const membership = CollaborationOrganizations.membership(member, organization.id);
+    if (!membership) throw new Error('Member is outside this organization');
+    if (!organization.active && action !== 'read') throw new Error('Organization is archived read-only');
+    const actions = this.granted(membership.role);
     if (!actions.includes('*') && !actions.includes(action)) throw new Error('Permission denied: ' + action);
-    if (member.role !== 'owner' && member.role !== 'admin' && repositoryIds.some((id) => !member.repositoryIds.includes(id))) throw new Error('Repository permission denied');
+    if (membership.role !== 'owner' && membership.role !== 'admin' && repositoryIds.some((id) => !membership.repositoryIds.includes(id))) throw new Error('Repository permission denied');
     return member;
   }
-  public actions(actor: string): string[] { return this.granted(this.assert(actor, 'read').role); }
-  public invite(actor: string, input: Record<string, unknown>, version: number): { id: string; token: string } {
+  public role(actor: string): CollaborationMembership['role'] { return this.membership(this.assert(actor, 'read')).role; }
+  public actions(actor: string): string[] { return this.granted(this.membership(this.assert(actor, 'read')).role); }
+  public authorCannotApprove(): boolean { return this.organization().settings.authorCannotApprove; }
+  public assertPath(actor: string, repositoryId: string, path: string, write: boolean): void {
+    const member = this.assert(actor, write ? 'run' : 'read', [repositoryId]);
+    const membership = this.membership(member);
+    if (membership.role === 'owner' || membership.role === 'admin') return;
+    CollaborationPathPolicy.assert(membership.directories, repositoryId, path, write);
+  }
+  public assertPaths(actor: string, repositoryId: string, paths: readonly string[], write: boolean): void {
+    for (const path of paths) this.assertPath(actor, repositoryId, path, write);
+  }
+  public membershipFor(actor: string, state = this.store.read()): CollaborationMembership {
+    const member = state.members.find((item) => item.id === actor);
+    if (!member) throw new Error('Member not found');
+    return this.membership(member);
+  }
+  public invite(actor: string, input: Record<string, unknown>, version: number): { id: string; token: string; reused: boolean } {
     this.assert(actor, 'members');
-    const role = CollaborationInput.text(input['role'], 'role') as CollaborationMember['role'];
+    const role = CollaborationInput.text(input['role'], 'role') as CollaborationMembership['role'];
     if (!['admin', 'developer', 'reviewer', 'observer', 'budget'].includes(role)) throw new Error('Invalid invite role');
-    if (role === 'admin' && this.assert(actor, 'members').role !== 'owner') throw new Error('Only owner may grant admin');
-    const token = randomBytes(32).toString('base64url');
-    const id = randomUUID();
+    if (role === 'admin' && this.role(actor) !== 'owner') throw new Error('Only owner may grant admin');
+    const token = randomBytes(32).toString('base64url'), hash = this.digest(token);
     const repositoryIds = CollaborationInput.strings(input['repositoryIds'] ?? [], 'repository scope');
+    const directories = this.directories(input['directoryPermissions'] ?? [], repositoryIds);
+    const existingId = typeof input['memberId'] === 'string' ? CollaborationInput.text(input['memberId'], 'member id', 100) : '';
+    const id = existingId || randomUUID(), expiresAt = new Date(Date.now() + CollaborationInput.integer(input['days'] ?? 7, 'invitation days', 1, 365) * 86400000).toISOString();
     this.store.change((state) => {
-      if (repositoryIds.some((repo) => !state.repositories.some((item) => item.id === repo && item.active))) throw new Error('Unknown repository scope');
-      state.members.push({ id, name: CollaborationInput.text(input['name'], 'member name', 100), role, repositoryIds, active: true, tokenHash: this.digest(token), expiresAt: new Date(Date.now() + CollaborationInput.integer(input['days'] ?? 7, 'invitation days', 1, 365) * 86400000).toISOString() });
+      const organization = this.organization(state);
+      if (repositoryIds.some((repo) => !state.repositories.some((item) => item.id === repo && item.organizationId === organization.id && item.active))) throw new Error('Unknown repository scope');
+      let member = state.members.find((item) => item.id === id);
+      if (member && CollaborationOrganizations.membership(member, organization.id)) throw new Error('Member already belongs to this organization');
+      if (!member) {
+        member = { id, name: CollaborationInput.text(input['name'], 'member name', 100), role, repositoryIds, memberships: [], active: true, tokenHash: hash, expiresAt };
+        state.members.push(member);
+      } else {
+        member.active = true; member.tokenHash = hash; member.expiresAt = expiresAt;
+      }
+      member.memberships.push({ organizationId: organization.id, role, repositoryIds, directories });
+      member.role = role; member.repositoryIds = repositoryIds;
       this.audit(state, actor, 'member.invite', id, role);
     }, version);
-    return { id, token };
+    return { id, token, reused: existingId !== '' };
   }
   public revoke(actor: string, id: string, version: number): void {
     this.assert(actor, 'members');
     this.store.change((state) => {
-      const member = state.members.find((item) => item.id === id);
-      if (!member || member.role === 'owner' || id === actor) throw new Error('Cannot revoke owner or current member');
-      if (member.role === 'admin' && state.members.find((item) => item.id === actor)?.role !== 'owner') throw new Error('Only owner may revoke admin');
-      member.active = false;
-      this.audit(state, actor, 'member.revoke', id, 'revoked');
+      const organization = this.organization(state), member = state.members.find((item) => item.id === id);
+      const membership = member && CollaborationOrganizations.membership(member, organization.id);
+      if (!member || !membership || membership.role === 'owner' || id === actor) throw new Error('Cannot revoke owner or current member');
+      if (membership.role === 'admin' && this.role(actor) !== 'owner') throw new Error('Only owner may revoke admin');
+      member.memberships = member.memberships.filter((item) => item.organizationId !== organization.id);
+      if (!member.memberships.length) { member.active = false; member.tokenHash = ''; }
+      else { member.role = member.memberships[0]!.role; member.repositoryIds = member.memberships[0]!.repositoryIds; }
+      this.audit(state, actor, 'member.revoke', id, 'organization membership revoked; history retained');
     }, version);
   }
   public audit(state: CollaborationState, actorId: string, action: string, target: string, detail: string): void {
     state.audit.push({ id: randomUUID(), actorId, action, target, detail: detail.slice(0, 1000), time: new Date().toISOString() });
   }
+  private membership(member: CollaborationMember): CollaborationMembership {
+    const membership = CollaborationOrganizations.membership(member, this.organization().id);
+    if (!membership) throw new Error('Member is outside this organization');
+    return membership;
+  }
+  private directories(value: unknown, repositoryIds: readonly string[]): CollaborationDirectoryPermission[] {
+    if (!Array.isArray(value) || value.length > 20) throw new Error('Invalid directory permissions');
+    return value.map((raw) => {
+      const row = CollaborationInput.record(raw), repositoryId = CollaborationInput.text(row['repositoryId'], 'directory repository', 100);
+      if (!repositoryIds.includes(repositoryId)) throw new Error('Directory permission is outside repository scope');
+      const read = this.paths(row['read'] ?? [], 'read directory'), write = this.paths(row['write'] ?? [], 'write directory');
+      return { repositoryId, read, write };
+    });
+  }
+  private paths(value: unknown, label: string): string[] { return CollaborationInput.strings(value, label, 30).map((path) => CollaborationPathPolicy.normalize(path, label)); }
   private digest(value: string): string { return createHash('sha256').update(value).digest('hex'); }
-  private granted(role: CollaborationMember['role']): string[] {
-    return { owner: ['*'], admin: ['read', 'run', 'repositories', 'members', 'publish'], developer: ['read', 'run', 'publish'], reviewer: ['read', 'approve'], observer: ['read'], budget: ['read', 'budget'] }[role];
+  private granted(role: CollaborationMembership['role']): string[] {
+    return { owner: ['*'], admin: ['read', 'run', 'repositories', 'members', 'publish', 'webhooks'], developer: ['read', 'run', 'publish'], reviewer: ['read', 'approve'], observer: ['read'], budget: ['read', 'budget'] }[role];
   }
 }

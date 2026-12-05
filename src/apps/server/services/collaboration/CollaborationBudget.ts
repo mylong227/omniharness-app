@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import type { ModelOutput, ModelRequest } from '../../../../host/kernel/contracts.ts';
 import type { CollaborationState } from '../../../../types/delivery/CollaborationState.ts';
 import type { CollaborationAccount } from '../../../../types/delivery/CollaborationAccount.ts';
+import type { CollaborationOrganization } from '../../../../types/delivery/CollaborationOrganization.ts';
+import type { CollaborationPrice } from '../../../../types/delivery/CollaborationPrice.ts';
 import { CollaborationStore } from './CollaborationStore.ts';
 import { CollaborationAccess } from './CollaborationAccess.ts';
 import { CollaborationInput } from './CollaborationInput.ts';
+import { CollaborationOrganizations } from './CollaborationOrganizations.ts';
 
 /** The money ledger is independent of the legacy token quota display. Amounts use millionths. */
 export class CollaborationBudget {
@@ -12,71 +15,83 @@ export class CollaborationBudget {
   public configure(actor: string, input: Record<string, unknown>, version: number): void {
     this.access.assert(actor, 'budget');
     this.store.change((state) => {
-      const currency = CollaborationInput.text(input['currency'] ?? state.settings.currency, 'currency', 3);
+      const organization = this.organization(state), settings = organization.settings;
+      const currency = CollaborationInput.text(input['currency'] ?? settings.currency, 'currency', 3);
       if (!/^[A-Z]{3}$/.test(currency)) throw new Error('Currency must be an ISO currency code');
-      if (currency !== state.settings.currency && (state.charges.length > 0 || state.accounts.length > 0)) throw new Error('Cannot change currency after accounting begins');
-      const timeZone = CollaborationInput.text(input['timeZone'] ?? state.settings.timeZone, 'time zone', 100);
+      if (currency !== settings.currency && (state.charges.length > 0 || state.accounts.length > 0)) throw new Error('Cannot change currency after accounting begins');
+      const timeZone = CollaborationInput.text(input['timeZone'] ?? settings.timeZone, 'time zone', 100);
       new Intl.DateTimeFormat('en', { timeZone }).format();
-      if (timeZone !== state.settings.timeZone && state.charges.length > 0) throw new Error('Cannot change time zone with existing charges');
-      state.settings.currency = currency; state.settings.timeZone = timeZone;
-      state.settings.organizationLimitMicros = CollaborationInput.integer(input['organizationLimitMicros'] ?? state.settings.organizationLimitMicros, 'organization limit', 1);
-      const projectLimit = CollaborationInput.integer(input['projectLimitMicros'] ?? state.settings.projectLimits[this.projectId] ?? state.settings.projectLimitMicros, 'project limit', 1);
-      state.settings.projectLimits[this.projectId] = projectLimit;
+      if (timeZone !== settings.timeZone && state.charges.length > 0) throw new Error('Cannot change time zone with existing charges');
+      settings.currency = currency; settings.timeZone = timeZone;
+      settings.organizationLimitMicros = CollaborationInput.integer(input['organizationLimitMicros'] ?? settings.organizationLimitMicros, 'organization limit', 1);
+      const projectLimit = CollaborationInput.integer(input['projectLimitMicros'] ?? settings.projectLimits[this.projectId] ?? settings.projectLimitMicros, 'project limit', 1);
+      settings.projectLimits[this.projectId] = projectLimit;
+      if (typeof input['strictBudget'] === 'boolean') settings.strictBudget = input['strictBudget'];
       if (input['orderId'] !== undefined) {
-        const order = state.orders.find((item) => item.id === input['orderId'] && item.projectId === this.projectId); if (!order) throw new Error('Delivery budget is outside this project');
-        const account = state.accounts.find((item) => item.scope === 'order' && item.ownerId === (order.parentId ?? order.id)); if (!account) throw new Error('Delivery account missing');
+        const order = state.orders.find((item) => item.id === input['orderId'] && item.projectId === this.projectId && item.organizationId === organization.id); if (!order) throw new Error('Delivery budget is outside this project');
+        const account = state.accounts.find((item) => item.organizationId === organization.id && item.scope === 'order' && item.ownerId === (order.parentId ?? order.id)); if (!account) throw new Error('Delivery account missing');
         const before = account.limitMicros;
         account.limitMicros = CollaborationInput.integer(input['orderLimitMicros'], 'delivery budget limit', 1);
         this.access.audit(state, actor, 'budget.delivery', order.id, JSON.stringify({ before, after: account.limitMicros, reason: input['reason'] }));
       }
-      if (input['model'] !== undefined) {
-        const model = CollaborationInput.text(input['model'], 'model', 200);
-        const previous = state.settings.prices.find((item) => item.model === model);
-        const price = { model, input: CollaborationInput.integer(input['inputPrice'], 'input price per million tokens'), output: CollaborationInput.integer(input['outputPrice'], 'output price per million tokens'), version: (previous?.version ?? 0) + 1 };
-        state.settings.prices = [...state.settings.prices.filter((item) => item.model !== model), price];
-      }
-      for (const account of state.accounts) {
-        if (account.period !== this.period(state.settings.timeZone)) continue;
-        if (account.scope === 'organization') account.limitMicros = state.settings.organizationLimitMicros;
+      if (input['model'] !== undefined) this.addPrice(state, organization, input, actor);
+      for (const account of state.accounts.filter((item) => item.organizationId === organization.id)) {
+        if (account.period !== this.period(settings.timeZone)) continue;
+        if (account.scope === 'organization') account.limitMicros = settings.organizationLimitMicros;
         if (account.scope === 'project' && account.ownerId === this.projectId) account.limitMicros = projectLimit;
       }
+      CollaborationOrganizations.mirrorLegacySettings(state, organization);
       this.access.audit(state, actor, 'budget.configure', 'project', CollaborationInput.text(input['reason'] ?? 'Initial budget configuration', 'reason', 500));
     }, version);
   }
   public reserve(actor: string, orderId: string, model: string, request: ModelRequest, phase: string): string {
-    this.access.assert(actor, 'run');
+    this.access.assert(actor, 'run', this.orderRepositories(orderId, phase));
     const id = randomUUID();
     this.store.change((state) => {
-      const order = state.orders.find((item) => item.id === orderId);
-      if (!order || order.projectId !== this.projectId) throw new Error('Delivery not found');
-      const price = state.settings.prices.find((item) => item.model === model);
+      const organization = this.organization(state), order = state.orders.find((item) => item.id === orderId);
+      if (!organization.active) throw new Error('Organization is archived read-only');
+      if (!order || order.projectId !== this.projectId || order.organizationId !== organization.id) throw new Error('Delivery not found');
+      const price = this.price(organization, model);
       if (!price) throw new Error('Budget blocked: configure input/output prices for model ' + model);
+      if (price.currency !== organization.settings.currency) throw new Error('Budget blocked: model price currency differs from the organization');
+      if (organization.settings.strictBudget && price.capability !== 'bounded') throw new Error('Budget blocked: strict mode requires a bounded price capability');
       const output = CollaborationInput.integer(request.maxOutputTokens ?? 2048, 'maximum output tokens', 1, 131072);
       const input = Buffer.byteLength(JSON.stringify(request), 'utf8') + 4096;
       const amount = this.cost(input, output, price.input, price.output);
-      const period = this.period(state.settings.timeZone);
-      const root = order.parentId ?? order.id;
-      const accounts = [this.account(state, 'organization', 'organization', period, state.settings.organizationLimitMicros), this.account(state, 'project', this.projectId, period, state.settings.projectLimits[this.projectId] ?? state.settings.projectLimitMicros), ...state.accounts.filter((item) => item.scope === 'order' && item.ownerId === root)];
+      const period = this.period(organization.settings.timeZone), root = order.parentId ?? order.id;
+      const accounts = [this.account(state, organization.id, 'organization', 'organization', period, organization.settings.organizationLimitMicros), this.account(state, organization.id, 'project', this.projectId, period, organization.settings.projectLimits[this.projectId] ?? organization.settings.projectLimitMicros), ...state.accounts.filter((item) => item.organizationId === organization.id && item.scope === 'order' && item.ownerId === root)];
       if (accounts.length !== 3) throw new Error('Delivery budget is not configured');
       const taskId = phase.split('#')[1];
       if (taskId) {
         const task = order.tasks.find((item) => item.id === taskId); if (!task) throw new Error('Task budget scope missing');
         const taskOwner = root + ':' + taskId;
-        let account = state.accounts.find((item) => item.scope === 'task' && item.ownerId === taskOwner);
-        if (!account) { account = { id: 'task:' + taskOwner, scope: 'task', ownerId: taskOwner, period: 'lifetime', limitMicros: task.budgetMicros ?? accounts[2]!.limitMicros, spentMicros: 0, reservedMicros: 0 }; state.accounts.push(account); }
+        let account = state.accounts.find((item) => item.organizationId === organization.id && item.scope === 'task' && item.ownerId === taskOwner);
+        if (!account) { account = { id: 'task:' + organization.id + ':' + taskOwner, organizationId: organization.id, scope: 'task', ownerId: taskOwner, period: 'lifetime', limitMicros: task.budgetMicros ?? accounts[2]!.limitMicros, spentMicros: 0, reservedMicros: 0 }; state.accounts.push(account); }
         accounts.push(account);
       }
       if (accounts.some((item) => item.spentMicros + item.reservedMicros + amount > item.limitMicros)) throw new Error('Budget exhausted; existing work is preserved');
       if (phase.startsWith('repair')) {
-        const chainIds = state.orders.filter((item) => (item.parentId ?? item.id) === root).map((item) => item.id);
+        const chainIds = state.orders.filter((item) => item.organizationId === organization.id && (item.parentId ?? item.id) === root).map((item) => item.id);
         const used = state.charges.filter((item) => chainIds.includes(item.orderId) && item.phase.startsWith('repair') && item.status !== 'released').reduce((sum, item) => sum + (item.actualMicros ?? item.reservedMicros), 0);
         const policy = state.orders.find((item) => item.id === root)?.repair;
         if (!policy?.enabled || used + amount > policy.budgetMicros) throw new Error('Repair budget exhausted');
       }
       for (const account of accounts) account.reservedMicros += amount;
-      state.charges.push({ id, orderId, actorId: actor, model, accountIds: accounts.map((item) => item.id), phase, reservedMicros: amount, price: { input: price.input, output: price.output, version: price.version }, status: 'reserved', createdAt: new Date().toISOString() });
+      state.charges.push({ id, orderId, actorId: actor, model, accountIds: accounts.map((item) => item.id), phase, reservedMicros: amount, price: { input: price.input, output: price.output, version: price.version, source: price.source, effectiveAt: price.effectiveAt, currency: price.currency, capability: price.capability }, revisions: [], status: 'reserved', createdAt: new Date().toISOString() });
     });
     return id;
+  }
+  public estimate(actor: string, input: Record<string, unknown>): Record<string, unknown> {
+    this.access.assert(actor, 'read');
+    const state = this.store.read(), organization = this.organization(state), model = CollaborationInput.text(input['model'], 'model', 200);
+    const price = this.price(organization, model), calls = CollaborationInput.integer(input['calls'] ?? 1, 'estimated calls', 1, 1000);
+    const inputTokens = CollaborationInput.integer(input['inputTokens'] ?? 4096, 'estimated input tokens', 1, 100_000_000);
+    const outputTokens = CollaborationInput.integer(input['outputTokens'] ?? 2048, 'estimated output tokens', 1, 10_000_000);
+    const repairMicros = CollaborationInput.integer(input['repairMicros'] ?? 0, 'estimated repair reserve');
+    if (!price) return { known: false, model, lowMicros: repairMicros, highMicros: null, repairMicros, reason: 'Missing configured price' };
+    const low = calls * this.cost(Math.ceil(inputTokens * 0.8), Math.ceil(outputTokens * 0.8), price.input, price.output) + repairMicros;
+    const high = calls * this.cost(Math.ceil(inputTokens * 1.25), Math.ceil(outputTokens * 1.25), price.input, price.output) + repairMicros;
+    return { known: true, model, lowMicros: low, highMicros: high, repairMicros, currency: organization.settings.currency, price: { version: price.version, source: price.source, effectiveAt: price.effectiveAt, capability: price.capability }, strictReady: price.capability === 'bounded' };
   }
   public complete(id: string, output: ModelOutput): void {
     const usage = output.usage;
@@ -86,7 +101,7 @@ export class CollaborationBudget {
       if (!charge || charge.status === 'settled' || charge.status === 'released') return;
       const input = CollaborationInput.integer(usage.promptTokens, 'reported input tokens');
       const outputTokens = CollaborationInput.integer(usage.completionTokens, 'reported output tokens');
-      this.settle(state, id, this.cost(input, outputTokens, charge.price.input, charge.price.output), 'provider usage');
+      this.settle(state, id, this.cost(input, outputTokens, charge.price.input, charge.price.output), charge.actorId, 'provider usage');
     });
   }
   public unknown(id: string): void {
@@ -96,40 +111,56 @@ export class CollaborationBudget {
     this.access.assert(actor, 'budget');
     CollaborationInput.integer(amount, 'confirmed charge');
     const charge = this.store.read().charges.find((item) => item.id === id);
-    if (!charge || !this.store.read().orders.some((item) => item.id === charge.orderId && item.projectId === this.projectId)) throw new Error('Charge is outside this project');
-    this.store.change((state) => { this.settle(state, id, amount, CollaborationInput.text(receipt, 'billing evidence', 1000)); this.access.audit(state, actor, 'budget.reconcile', id, receipt); }, version);
+    if (!charge || !this.store.read().orders.some((item) => item.id === charge.orderId && item.projectId === this.projectId && item.organizationId === this.access.organization().id)) throw new Error('Charge is outside this project');
+    this.store.change((state) => { this.settle(state, id, amount, actor, CollaborationInput.text(receipt, 'billing evidence', 1000)); this.access.audit(state, actor, 'budget.reconcile', id, receipt); }, version);
   }
   public addOrder(state: CollaborationState, orderId: string, limitMicros: number): void {
-    state.accounts.push({ id: 'order:' + orderId, scope: 'order', ownerId: orderId, period: 'lifetime', limitMicros: CollaborationInput.integer(limitMicros, 'delivery budget', 1), spentMicros: 0, reservedMicros: 0 });
+    const organization = this.organization(state);
+    state.accounts.push({ id: 'order:' + organization.id + ':' + orderId, organizationId: organization.id, scope: 'order', ownerId: orderId, period: 'lifetime', limitMicros: CollaborationInput.integer(limitMicros, 'delivery budget', 1), spentMicros: 0, reservedMicros: 0 });
   }
-  private settle(state: CollaborationState, id: string, amount: number, receipt: string): void {
+  private addPrice(state: CollaborationState, organization: CollaborationOrganization, input: Record<string, unknown>, actor: string): void {
+    const model = CollaborationInput.text(input['model'], 'model', 200), previous = organization.settings.prices.filter((item) => item.model === model);
+    const effectiveAt = CollaborationInput.text(input['effectiveAt'] ?? new Date().toISOString(), 'price effective time', 40);
+    if (!Number.isFinite(Date.parse(effectiveAt))) throw new Error('Invalid price effective time');
+    const capability = CollaborationInput.text(input['capability'] ?? 'bounded', 'price capability', 20);
+    if (!['bounded', 'unknown'].includes(capability)) throw new Error('Invalid price capability');
+    const price: CollaborationPrice = { model, input: CollaborationInput.integer(input['inputPrice'], 'input price per million tokens'), output: CollaborationInput.integer(input['outputPrice'], 'output price per million tokens'), version: Math.max(0, ...previous.map((item) => item.version)) + 1, source: CollaborationInput.text(input['priceSource'] ?? 'manual', 'price source', 200), effectiveAt: new Date(effectiveAt).toISOString(), currency: organization.settings.currency, capability: capability as CollaborationPrice['capability'] };
+    organization.settings.prices.push(price);
+    this.access.audit(state, actor, 'budget.price.add', model, JSON.stringify(price));
+  }
+  private settle(state: CollaborationState, id: string, amount: number, actorId: string, receipt: string): void {
     const charge = state.charges.find((item) => item.id === id);
     if (!charge) throw new Error('Charge not found');
-    if (charge.status === 'settled' || charge.status === 'released') {
-      if (charge.actualMicros !== amount) throw new Error('Charge already reconciled with a different amount');
-      return;
+    const current = charge.actualMicros ?? 0, difference = amount - current;
+    if ((charge.status === 'settled' || charge.status === 'released') && difference === 0) return;
+    if (charge.status === 'reserved' || charge.status === 'unknown') {
+      for (const accountId of charge.accountIds) {
+        const account = state.accounts.find((item) => item.id === accountId);
+        if (!account || account.reservedMicros < charge.reservedMicros) throw new Error('Ledger reservation mismatch');
+        account.reservedMicros -= charge.reservedMicros;
+        CollaborationInput.integer(account.reservedMicros, 'reserved balance');
+      }
     }
-    for (const id of charge.accountIds) {
-      const account = state.accounts.find((item) => item.id === id);
-      if (!account || account.reservedMicros < charge.reservedMicros) throw new Error('Ledger reservation mismatch');
-      account.reservedMicros -= charge.reservedMicros;
-      account.spentMicros += amount;
-      CollaborationInput.integer(account.spentMicros, 'settled balance');
+    for (const accountId of charge.accountIds) {
+      const account = state.accounts.find((item) => item.id === accountId); if (!account) throw new Error('Ledger account missing');
+      account.spentMicros += difference;
+      if (!Number.isSafeInteger(account.spentMicros) || account.spentMicros < 0) throw new Error('Invalid settled balance');
     }
-    charge.actualMicros = amount; charge.status = amount === 0 ? 'released' : 'settled'; charge.receipt = receipt;
-    if (charge.phase.startsWith('repair')) { const order = state.orders.find((item) => item.id === charge.orderId); const root = state.orders.find((item) => item.id === (order?.parentId ?? order?.id)); if (root) root.repair.spentMicros += amount; }
+    charge.actualMicros = amount; charge.status = amount === 0 ? 'released' : 'settled'; if (charge.receipt === undefined) charge.receipt = receipt;
+    charge.revisions.push({ time: new Date().toISOString(), actorId, amountMicros: amount, differenceMicros: difference, receipt });
+    if (charge.phase.startsWith('repair')) { const order = state.orders.find((item) => item.id === charge.orderId); const root = state.orders.find((item) => item.id === (order?.parentId ?? order?.id)); if (root) root.repair.spentMicros += difference; }
   }
-  private cost(input: number, output: number, inputPrice: number, outputPrice: number): number {
-    return CollaborationInput.integer(Math.ceil((input * inputPrice + output * outputPrice) / 1_000_000), 'request cost');
+  private price(organization: CollaborationOrganization, model: string): CollaborationPrice | undefined {
+    return organization.settings.prices.filter((item) => item.model === model && Date.parse(item.effectiveAt) <= Date.now()).sort((a, b) => a.version - b.version).at(-1);
   }
-  private period(timeZone: string): string {
-    const parts = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: '2-digit' }).formatToParts(new Date());
-    return parts.find((item) => item.type === 'year')!.value + '-' + parts.find((item) => item.type === 'month')!.value;
-  }
-  private account(state: CollaborationState, scope: 'organization' | 'project', ownerId: string, period: string, limitMicros: number): CollaborationAccount {
-    const id = scope + ':' + (scope === 'project' ? ownerId + ':' : '') + period;
-    let account = state.accounts.find((item) => item.id === id);
-    if (!account) { account = { id, scope, ownerId, period, limitMicros, spentMicros: 0, reservedMicros: 0 }; state.accounts.push(account); }
+  private cost(input: number, output: number, inputPrice: number, outputPrice: number): number { return CollaborationInput.integer(Math.ceil((input * inputPrice + output * outputPrice) / 1_000_000), 'request cost'); }
+  private period(timeZone: string): string { const parts = new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: '2-digit' }).formatToParts(new Date()); return parts.find((item) => item.type === 'year')!.value + '-' + parts.find((item) => item.type === 'month')!.value; }
+  private account(state: CollaborationState, organizationId: string, scope: 'organization' | 'project', ownerId: string, period: string, limitMicros: number): CollaborationAccount {
+    const id = scope === 'project' ? 'project:' + organizationId + ':' + ownerId + ':' + period : 'organization:' + organizationId + ':' + period;
+    let account = state.accounts.find((item) => item.organizationId === organizationId && item.scope === scope && item.ownerId === ownerId && item.period === period);
+    if (!account) { account = { id, organizationId, scope, ownerId, period, limitMicros, spentMicros: 0, reservedMicros: 0 }; state.accounts.push(account); }
     return account;
   }
+  private organization(state: CollaborationState): CollaborationOrganization { return this.access.organization(state); }
+  private orderRepositories(orderId: string, phase: string): string[] { const order = this.store.read().orders.find((item) => item.id === orderId); const taskId = phase.split('#')[1]; return order?.tasks.filter((item) => !taskId || item.id === taskId).map((item) => item.repositoryId) ?? []; }
 }

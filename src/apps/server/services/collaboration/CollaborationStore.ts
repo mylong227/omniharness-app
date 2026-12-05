@@ -49,6 +49,8 @@ export class CollaborationStore {
   }
   public close(): void { if (!this.closed) { this.closed = true; clearInterval(this.heartbeat); this.db.close(); this.lock?.release(); } }
   private initial(): CollaborationState {
-    return { schema: 2, version: 1, repositories: [], orders: [], members: [{ id: 'local-owner', name: '工作站所有者', role: 'owner', repositoryIds: [], active: true, tokenHash: '' }], accounts: [], charges: [], pullRequests: [], audit: [], operations: [], settings: { currency: 'USD', timeZone: 'Asia/Shanghai', authorCannotApprove: true, organizationLimitMicros: 100_000_000, projectLimitMicros: 100_000_000, projectLimits: {}, prices: [], team: { enabled: false, host: '127.0.0.1', port: 0 } } };
+    const createdAt = new Date().toISOString();
+    const settings = { currency: 'USD', timeZone: 'Asia/Shanghai', authorCannotApprove: true, strictBudget: true, organizationLimitMicros: 100_000_000, projectLimitMicros: 100_000_000, projectLimits: {}, prices: [] };
+    return { schema: 3, version: 1, organizations: [{ id: 'default-organization', name: '默认组织', ownerId: 'local-owner', active: true, createdAt, projectIds: [], repositoryIds: [], settings: structuredClone(settings) }], projectOrganizations: {}, webhooks: [], repositories: [], orders: [], members: [{ id: 'local-owner', name: '工作站所有者', role: 'owner', repositoryIds: [], memberships: [{ organizationId: 'default-organization', role: 'owner', repositoryIds: [], directories: [] }], active: true, tokenHash: '' }], accounts: [], charges: [], pullRequests: [], audit: [], operations: [], settings: { ...settings, team: { enabled: false, host: '127.0.0.1', port: 0 } } };
   }
 }

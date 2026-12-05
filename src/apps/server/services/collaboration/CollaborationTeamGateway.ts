@@ -10,7 +10,7 @@ import { CollaborationInput } from './CollaborationInput.ts';
 export class CollaborationTeamGateway {
   private server: Server | undefined;
   private address: string | null = null;
-  public constructor(private readonly access: CollaborationAccess, private readonly dispatch: (actor: string, input: Record<string, unknown>) => Promise<CollaborationReply>) {}
+  public constructor(private readonly access: CollaborationAccess, private readonly dispatch: (actor: string, input: Record<string, unknown>) => Promise<CollaborationReply>, private readonly webhook?: (event: string, delivery: string, signature: string, body: Buffer) => Promise<unknown>) {}
   public url(): string | null { return this.address; }
   public async start(port: number, webRoot?: string): Promise<string> {
     if (this.server) { if (this.address) return this.address; throw new Error('Member listener is starting; refresh before retrying'); }
@@ -35,6 +35,13 @@ export class CollaborationTeamGateway {
     try {
       response.setHeader('X-Content-Type-Options', 'nosniff'); response.setHeader('Referrer-Policy', 'no-referrer'); response.setHeader('Cache-Control', 'no-store');
       const url = new URL(request.url ?? '/', 'http://' + request.headers.host);
+      if (request.method === 'POST' && url.pathname === '/webhooks/github') {
+        if (!this.webhook) { this.json(response, 404, { error: 'Not found' }); return; }
+        const event = request.headers['x-github-event'], delivery = request.headers['x-github-delivery'], signature = request.headers['x-hub-signature-256'];
+        if (typeof event !== 'string' || typeof delivery !== 'string' || typeof signature !== 'string') { this.json(response, 401, { error: 'Signed webhook headers required' }); return; }
+        const body = await this.body(request, 1_000_000);
+        this.json(response, 202, await this.webhook(event, delivery, signature, body)); return;
+      }
       if (request.method === 'POST' && url.pathname === '/api') {
         const origin = request.headers.origin;
         const host = request.headers.host;
@@ -42,9 +49,7 @@ export class CollaborationTeamGateway {
         const authorization = request.headers.authorization;
         if (!authorization?.startsWith('Bearer ')) { this.json(response, 401, { error: 'Member authentication required' }); return; }
         const actor = this.access.authenticate(authorization.slice(7));
-        const chunks: Buffer[] = []; let size = 0;
-        for await (const raw of request) { const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw)); size += chunk.length; if (size > 512000) throw new Error('Request too large'); chunks.push(chunk); }
-        const input = CollaborationInput.record(JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown);
+        const input = CollaborationInput.record(JSON.parse((await this.body(request, 512000)).toString('utf8')) as unknown);
         this.json(response, 200, await this.dispatch(actor, input)); return;
       }
       if (request.method !== 'GET' || !(url.pathname === '/' || url.pathname.startsWith('/assets/'))) { this.json(response, 404, { error: 'Not found' }); return; }
@@ -59,4 +64,9 @@ export class CollaborationTeamGateway {
     } catch (error) { if (!response.headersSent) this.json(response, 403, { error: SecretRedactor.redactText(error instanceof Error ? error.message : String(error)) }); else response.end(); }
   }
   private json(response: ServerResponse, status: number, body: unknown): void { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(body)); }
+  private async body(request: IncomingMessage, max: number): Promise<Buffer> {
+    const chunks: Buffer[] = []; let size = 0;
+    for await (const raw of request) { const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw)); size += chunk.length; if (size > max) throw new Error('Request too large'); chunks.push(chunk); }
+    return Buffer.concat(chunks);
+  }
 }

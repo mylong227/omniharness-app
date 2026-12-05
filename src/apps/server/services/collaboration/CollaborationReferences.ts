@@ -16,6 +16,7 @@ export class CollaborationReferences {
       const commit = await this.git.run(repo.path, ['rev-parse', '--verify', 'refs/heads/' + repo.target + '^{commit}']);
       for (const path of CollaborationInput.strings(paths[id] ?? [], 'selected reference files', 10)) {
         if (/^[/.\\]|[\x00-\x1f:]/.test(path) || path.split(/[\\/]/).some((part) => part === '..' || part === '.git') || /(^|\/)\.env(?:\.|$)|(?:private[_-]?key|credentials|secrets?)(?:\.|\/|$)/i.test(path)) throw new Error('Reference file path is not allowed');
+        this.access.assertPath(actor, id, path, false);
         const size = Number(await this.git.run(repo.path, ['cat-file', '-s', commit + ':' + path]));
         if (!Number.isSafeInteger(size) || size > 64000 || bytes + size > 256000) throw new Error('Select smaller reference files');
         const content = await this.git.run(repo.path, ['show', commit + ':' + path], undefined, undefined, true);

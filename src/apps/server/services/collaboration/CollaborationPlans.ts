@@ -20,22 +20,24 @@ export class CollaborationPlans {
     this.access.assert(actor, 'run', tasks.map((item) => item.repositoryId));
     const reads = CollaborationInput.strings(input['readRepositoryIds'] ?? [], 'reference repositories');
     this.access.assert(actor, 'read', reads);
-    const now = new Date().toISOString();
+    const now = new Date().toISOString(), organizationId = this.access.organization().id;
     const order: CollaborationOrder = {
-      id: randomUUID(), projectId: this.projectId, requestId, version: 1, createdBy: actor, createdAt: now, updatedAt: now,
+      id: randomUUID(), projectId: this.projectId, organizationId, requestId, version: 1, createdBy: actor, createdAt: now, updatedAt: now,
       goal: CollaborationInput.text(input['goal'], 'goal'), acceptance: CollaborationInput.strings(input['acceptance'], 'acceptance'),
       readRepositoryIds: reads, references, repositories: [], baseCandidates: [], diagnoses: [], tasks, taskHistory: [],
       jointChecks: input['jointChecks'] === undefined ? [] : DeliveryInput.checks(input['jointChecks']), jointEvidence: [],
       concurrency: CollaborationInput.integer(input['concurrency'] ?? 2, 'concurrency', 1, 3), dependencyPolicy: input['dependencyPolicy'] === 'lockfile' ? 'lockfile' : 'manual',
       status: 'draft', candidates: [], candidateHistory: [], approvals: [],
-      repair: { enabled: input['repairEnabled'] === true, maxRounds: CollaborationInput.integer(input['repairRounds'] ?? 2, 'repair rounds', 1, 5), rounds: 0, budgetMicros: CollaborationInput.integer(input['repairBudgetMicros'] ?? 0, 'repair budget'), spentMicros: 0, lastFailure: '', repeated: 0 },
+      repair: { enabled: input['repairEnabled'] === true, maxRounds: CollaborationInput.integer(input['repairRounds'] ?? 2, 'repair rounds', 1, 5), rounds: 0, budgetMicros: CollaborationInput.integer(input['repairBudgetMicros'] ?? 0, 'repair budget'), spentMicros: 0, lastFailure: '', repeated: 0, sources: [...(input['repairWebhookChecks'] === true ? ['webhook-checks'] as const : []), ...(input['repairWebhookReview'] === true ? ['webhook-review'] as const : [])] },
     };
     if (!order.acceptance.length || order.tasks.some((item) => !item.acceptance.length)) throw new Error('Acceptance criteria are required');
     if (order.repair.enabled && order.repair.budgetMicros <= 0) throw new Error('Repair requires an explicit budget');
     return this.store.change((state) => {
       const duplicate = state.orders.find((item) => item.projectId === this.projectId && item.createdBy === actor && item.requestId === requestId);
       if (duplicate) return duplicate;
-      if ([...reads, ...tasks.map((task) => task.repositoryId)].some((id) => !state.repositories.some((repo) => repo.id === id && repo.projectId === this.projectId && repo.active))) throw new Error('Repository missing or inactive');
+      const organization = this.access.organization(state);
+      if (!organization.active || organization.id !== order.organizationId) throw new Error('Organization is archived or changed');
+      if ([...reads, ...tasks.map((task) => task.repositoryId)].some((id) => !state.repositories.some((repo) => repo.id === id && repo.projectId === this.projectId && repo.organizationId === organization.id && repo.active))) throw new Error('Repository missing or inactive');
       if (reads.some((id) => !references.some((item) => item.repositoryId === id))) throw new Error('Reference snapshots are missing');
       order.repositories = state.repositories.filter((repo) => [...reads, ...tasks.map((task) => task.repositoryId)].includes(repo.id));
       order.diagnoses = [];

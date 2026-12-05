@@ -24,7 +24,7 @@ function ledger() {
   const store = new CollaborationStore(join(root, 'state.sqlite')), access = new CollaborationAccess(store);
   const budget = new CollaborationBudget(store, access, 'project');
   const plans = new CollaborationPlans(store, access, budget, 'project');
-  store.change((state) => { state.repositories.push({ id: 'repo', projectId: 'project', path: root, name: 'repo', target: 'main', checks: [], active: true }); });
+  store.change((state) => { state.repositories.push({ id: 'repo', projectId: 'project', organizationId: 'default-organization', path: root, name: 'repo', target: 'main', checks: [], active: true }); state.projectOrganizations['project'] = 'default-organization'; state.organizations[0]!.projectIds.push('project'); state.organizations[0]!.repositoryIds.push('repo'); state.members[0]!.memberships[0]!.repositoryIds.push('repo'); });
   const order = plans.create(owner, { requestId: crypto.randomUUID(), goal: 'test', acceptance: ['pass'], tasks: [spec('a', 'repo')], budgetMicros: 1000000 }, store.read().version);
   budget.configure(owner, { model: 'controlled', inputPrice: 1000000, outputPrice: 1000000, organizationLimitMicros: 50000, projectLimitMicros: 50000 }, store.read().version);
   return { root, store, access, budget, plans, order };
@@ -60,7 +60,7 @@ test('cross-project organization cap and project-specific limits share one autho
   try {
     const other = new CollaborationBudget(store, access, 'other');
     const plans = new CollaborationPlans(store, access, other, 'other');
-    store.change((state) => { state.repositories.push({ ...state.repositories[0]!, id: 'other-repo', projectId: 'other' }); });
+    store.change((state) => { state.repositories.push({ ...state.repositories[0]!, id: 'other-repo', projectId: 'other' }); state.projectOrganizations['other'] = 'default-organization'; state.organizations[0]!.projectIds.push('other'); state.organizations[0]!.repositoryIds.push('other-repo'); });
     const child = plans.create(owner, { requestId: 'other', goal: 'other', acceptance: ['pass'], tasks: [spec('a', 'other-repo')], budgetMicros: 1000000 }, store.read().version);
     budget.configure(owner, { organizationLimitMicros: 9000, projectLimitMicros: 8000 }, store.read().version);
     other.configure(owner, { projectLimitMicros: 7000 }, store.read().version);
@@ -278,5 +278,24 @@ test('revoking a running member aborts its attempt and preserves the workspace w
     const stopped = (await service.snapshot(owner)).data.orders[0]!; assert.equal(stopped.status, 'needs_attention'); assert.equal(paid, 1);
     assert.equal(readFileSync(join(workspace, 'saved.txt'), 'utf8'), 'preserve'); assert.equal(existsSync(join(repo.path, 'saved.txt')), false);
     await assert.rejects(service.dispatch(actor, { op: 'delivery.start', id: order.id, orderVersion: stopped.version }), /revoked/);
+  } finally { await host.close(); }
+});
+
+test('directory write permission is enforced after isolated execution and preserves the source repository', { timeout: 120000 }, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'omni-path-scope-')), repo = repository(root, 'repo');
+  const model: ModelPort = { name: 'controlled', generate: async (request) => ({ text: JSON.stringify(request).includes('Classify failure evidence') ? '{}' : JSON.stringify({ findings: [] }), usage: { promptTokens: 2, completionTokens: 1, totalTokens: 3 } }) };
+  const host = new DeliveryService(() => repo.path, () => ({ workspaceRoot: repo.path }) as SubagentPortsShape, (override) => ({ model: override ?? model, execute: async (workspace, sessionId) => { writeFileSync(join(workspace, 'outside.txt'), 'denied'); return { sessionId, steps: 1, events: [] }; } }), () => {}, join(root, 'data'));
+  try {
+    const service = await host.collaboration();
+    await service.dispatch(owner, { op: 'repository.add', version: (await service.snapshot(owner)).data.version, name: 'repo', path: repo.path, checks: [{ name: 'noop', command: 'node -e "process.exit(0)"', timeoutMs: 30000 }] });
+    await service.dispatch(owner, { op: 'budget.configure', version: (await service.snapshot(owner)).data.version, model: 'controlled', inputPrice: 1000000, outputPrice: 1000000 });
+    const state = await service.snapshot(owner), repositoryId = state.data.repositories[0]!.id;
+    const invited = await service.dispatch(owner, { op: 'member.invite', version: state.data.version, name: 'scoped developer', role: 'developer', repositoryIds: [repositoryId], directoryPermissions: [{ repositoryId, read: ['allowed'], write: ['allowed'] }] }), actor = (invited.result as { id: string }).id;
+    const created = await service.dispatch(actor, { op: 'delivery.create', version: invited.snapshot.data.version, requestId: 'path-scope', goal: 'write only allowed', acceptance: ['scope enforced'], tasks: [spec('a', repositoryId)], budgetMicros: 1000000 }), order = created.snapshot.data.orders[0]!;
+    await service.dispatch(actor, { op: 'delivery.start', id: order.id, orderVersion: order.version });
+    const start = Date.now(); let finished: CollaborationOrder;
+    for (;;) { finished = (await service.snapshot(owner)).data.orders.find((item) => item.id === order.id)!; if (finished.status === 'needs_attention') break; if (Date.now() - start > 90000) throw new Error(JSON.stringify(finished)); await delay(50); }
+    assert.equal(finished.tasks[0]!.status, 'failed'); assert.match(finished.tasks[0]!.error ?? '', /Write path denied/);
+    assert.equal(existsSync(join(repo.path, 'outside.txt')), false);
   } finally { await host.close(); }
 });
