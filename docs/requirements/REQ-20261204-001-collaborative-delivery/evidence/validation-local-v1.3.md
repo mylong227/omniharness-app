@@ -47,8 +47,8 @@ npm run desktop:dist
 
 - 安装包：`desktop/release/OmniHarness Setup 0.6.0-alpha.5.exe`
 - 大小：186.8 MB
-- SHA-256：`74f0d5d5a593e092b9b4166a7bf057dffd6061d783c05edf72c174c066b99d67`
-- 载荷：594.8 MB / 32,968 文件；包含Git 2.29真实推送修复，构建时间 `2026-12-05T05:31:18.869Z`。
+- SHA-256：`d7a2ebff2bbfeb7c1615ad6e2a01953deb1c02f56b4f405940e1a9156f8e72ca`
+- 载荷：594.8 MB / 32,968 文件；包含Git 2.29真实推送修复，构建时间 `2026-12-05T06:09:07.311Z`，构建身份 `4538ddfe`。
 - 语言：`en-US`、`zh-CN`；渠道：`latest`。
 
 签名核验为报告模式：应用主程序、内核原生 CLI 和 NSIS 安装包 `NotSigned`；侧车 Node 运行时有效且带时间戳。Windows Alpha 的未签名限制保持不变，SmartScreen 提示按发布说明处理，不要求关闭系统安全保护。
